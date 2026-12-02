@@ -252,7 +252,7 @@ class InProcessUpstream(Upstream):
             return
         module = self._module
         # Un module qui expose build(config) -> MCPServer supporte le
-        # multi-instance (plusieurs entrées config.json du même module, chacune
+        # multi-instance (plusieurs entrées config.jsonc du même module, chacune
         # avec sa propre config) : importlib.import_module ne recharge un module
         # qu'une fois par process, donc tout état lu au niveau module (ou via
         # env) serait figé à la première instanciation. Fallback sur le
@@ -894,7 +894,7 @@ class HttpUpstream(_RemoteSkills, Upstream):
                 raise RuntimeError(
                     f"{failure} (HTTP 401) — ce serveur exige une autorisation "
                     f"OAuth : ajouter un bloc \"auth\" à son entrée (cf. "
-                    f"_example_http_oauth de config.defaults.json)."
+                    f"_example_http_oauth de config.defaults.jsonc)."
                 ) from failure
             if failure is not None:
                 raise failure

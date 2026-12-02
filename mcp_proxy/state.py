@@ -6,7 +6,7 @@ le perdre jette les refresh tokens et redemande chaque autorisation à la main �
 `config-*.json` : ils ne sont pas de la config, et ce préfixe les mettait à
 portée de tout glob qui vise les couches (`COPY config*.json` d'un Dockerfile).
 
-`state/` vit à côté du maillon local de la chaîne (`config.json` par défaut).
+`state/` vit à côté du maillon local de la chaîne (`config.jsonc` par défaut).
 Un maillon local d'un autre nom (`--config autre.json`) range son état sous
 `state/<nom>/` : deux instances lancées du même dossier ne partagent pas leurs
 jetons, comme le garantissait l'ancien `<config>-tokens.json`.

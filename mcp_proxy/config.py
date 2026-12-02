@@ -118,8 +118,8 @@ def _volatile_key(name: str, config: Any) -> tuple[str | None, str | None]:
     return (keys[0] if keys else None), None
 
 
-# Entrées que `config.defaults.json` portait pour des serveurs supprimés : un
-# `config.json` qui les patchait encore n'en garde, fusionné, qu'un reste sans
+# Entrées que `config.defaults.jsonc` portait pour des serveurs supprimés : un
+# `config.jsonc` qui les patchait encore n'en garde, fusionné, qu'un reste sans
 # `type` ni `command`, que le message doit expliquer.
 _REMOVED_ENTRIES = {"duckduckgo": "mcp_ddg", "brave": "mcp_brave"}
 
@@ -217,13 +217,13 @@ def build_upstreams(
             command = srv.get("command")
             if not command:
                 if name in _REMOVED_ENTRIES and "type" not in srv:
-                    # Reste d'une entrée que `config.defaults.json` portait : la
-                    # fusion n'en garde que ce que `config.json` y ajoutait.
+                    # Reste d'une entrée que `config.defaults.jsonc` portait : la
+                    # fusion n'en garde que ce que `config.jsonc` y ajoutait.
                     raise ValueError(
                         f"Serveur '{name}' : {_REMOVED_ENTRIES[name]} a été supprimé "
                         f"(remplacé par search/image_search de 'web') et n'est plus "
-                        f"dans config.defaults.json. Retirer mcpServers.{name} de "
-                        f"config.json (une clef Brave va dans "
+                        f"dans config.defaults.jsonc. Retirer mcpServers.{name} de "
+                        f"config.jsonc ou config.json (une clef Brave va dans "
                         f"mcpServers.web.config.search.brave.api_key)."
                     )
                 raise ValueError(f"Serveur '{name}' stdio sans clé 'command'.")

@@ -147,7 +147,7 @@ def test_prepare_config_refuses_an_invalid_llm_block(tmp_path):
 
 
 def test_shipped_defaults_are_valid_and_relay_nothing():
-    path = _ROOT / "config.defaults.json"
+    path = _ROOT / "config.defaults.jsonc"
     llm = resolve_llm_config(load_layers([path], None, env={}).cfg)
     assert llm.backends == {}
     assert llm.disabled == ("openrouter",)

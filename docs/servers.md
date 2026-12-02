@@ -465,7 +465,7 @@ type de recherche, qui choisit lui-même son moteur : `search` essaie les moteur
 l'ordre configuré et s'arrête au premier qui **répond**. `image_search` fait de même
 parmi les moteurs qui savent chercher des images (aujourd'hui Brave seul).
 
-**Config.** Bloc `config` de l'entrée `web` de `config.json`, clé `search` :
+**Config.** Bloc `config` de l'entrée `web` de `config.jsonc`, clé `search` :
 `order` (défaut `["brave", "ollama", "ddg"]`), et un bloc par moteur à clef
 (`brave.api_key`, `ollama.api_key`, sinon `BRAVE_API_KEY` / `OLLAMA_API_KEY`). Le
 bloc prime sur l'environnement parce que `os.environ` est partagé par tout le
@@ -606,7 +606,7 @@ propre pile TLS, a priori hors de portée de `truststore` (non mesuré).
 Serveur jouet du lot AU : de quoi essayer de bout en bout, sans service réel, un mot de
 passe saisi dans MIAOU et tenu en mémoire par le proxy (`docs/proxy.md`, « Secrets
 volatils » ; contrat : `docs/miaou-contract.md`). Entrée `secret_demo` de
-`config.defaults.json`, désactivée.
+`config.defaults.jsonc`, désactivée.
 
 Il se comporte comme un serveur qui s'authentifie au démarrage, et c'est le contrat
 qu'un serveur à secret volatil doit tenir :
@@ -650,7 +650,7 @@ défaut `demo`).
 > lui-même (zip, PDF, Excel, Word, PowerPoint), sans serveur. Ce serveur reste en
 > place et intact pour un seul usage, qui reste réel : le travail **hors
 > connexion**, l'ouverture native de MIAOU téléchargeant ses moteurs depuis un CDN.
-> `config.defaults.json` porte `disabled: true` sur son entrée `docs` ; le retirer
+> `config.defaults.jsonc` porte `disabled: true` sur son entrée `docs` ; le retirer
 > suffit à le réveiller. Rien n'a été supprimé ici — ne pas « faire le ménage »
 > dans ce package au motif qu'il ne sert plus par défaut. Détail et raisons dans
 > le README (section « `mcp_docs` : obsolète, mais conservé pour le
@@ -807,7 +807,7 @@ Variables d'environnement (toutes optionnelles, défauts constants) :
 **Procédure manuelle (banc d'essai MIAOU, brief A)** — vérification réelle via l'UI MIAOU,
 à exécuter uniquement sur demande explicite, pas automatisée ici :
 
-1. Lancer le proxy (`uv run mcp_proxy`) avec `docs` activé dans `config.json`.
+1. Lancer le proxy (`uv run mcp_proxy`) avec `docs` activé dans `config.jsonc`.
 2. Dans MIAOU, joindre un PDF/docx/xlsx/pptx/zip à un message, demander au modèle de lister
    sa structure (`docs__list`) puis de lire un extrait (`docs__read`).
 3. Vérifier le rejeu REF_UNKNOWN : recharger la page MIAOU en cours de conversation, puis

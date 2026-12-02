@@ -21,9 +21,9 @@ from .debug import _auth_debug_enabled
 _TOKENS_FILE_MODE = 0o600
 
 def _default_tokens_path(config_path: str | Path) -> Path:
-    """Sous `state/`, à côté de config.json — pas dedans.
+    """Sous `state/`, à côté de config.jsonc — pas dedans.
 
-    config.json est ouvert et édité à la main ; un refresh token n'a rien à y
+    config.jsonc est ouvert et édité à la main ; un refresh token n'a rien à y
     faire. Fichier distinct, donc, dans un dossier gitignoré (cf. `state.py`).
     """
     return default_tokens_path(config_path)

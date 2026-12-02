@@ -16,6 +16,10 @@ from mcp_proxy import entry
 from mcp_proxy import layers as layers_mod
 from mcp_proxy.contract import is_disabled
 from mcp_proxy.layers import (
+    blank_comments,
+    blank_trailing_commas,
+    format_notes,
+    has_comments,
     interpolate_env,
     load_layers,
     mask_secrets,
@@ -95,13 +99,13 @@ def test_default_chain_reads_present_layers_in_order(tmp_path):
         "type": "inprocess", "module": "mcp_web", "config": {"fetch": False}}
 
 
-def test_default_chain_skips_absent_layers_but_keeps_config_json_as_local(tmp_path):
-    """Sans config.json, le maillon local reste config.json : c'est là que
+def test_default_chain_skips_absent_layers_but_keeps_config_jsonc_as_local(tmp_path):
+    """Sans config locale, le maillon local est config.jsonc : c'est là que
     --migrate-config écrirait et que state/ se range."""
     _write(tmp_path / "config.defaults.json", {"port": 1})
     paths, local = resolve_chain(None, tmp_path)
     assert [p.name for p in paths] == ["config.defaults.json"]
-    assert local == tmp_path / "config.json"
+    assert local == tmp_path / "config.jsonc"
 
 
 def test_default_chain_without_any_layer_is_an_error(tmp_path):
@@ -283,7 +287,7 @@ def test_slim_lists_inherited_keys_without_writing_them():
 
 
 def test_slim_on_a_full_copy_of_the_real_defaults_is_empty():
-    defaults = json.loads((_ROOT / "config.defaults.json").read_text())
+    defaults = read_layer(_ROOT / "config.defaults.jsonc")
     result = slim(defaults, json.loads(json.dumps(defaults)))
     assert result.content == {}
     assert result.inherited == []
@@ -292,7 +296,7 @@ def test_slim_on_a_full_copy_of_the_real_defaults_is_empty():
 def test_slim_preserves_the_effective_config_of_a_legacy_copy():
     """Copie ancienne du sample, retouchée : clef, ordre, serveur ajouté,
     commentaires périmés, une clé du sample absente (ajoutée après la copie)."""
-    defaults = json.loads((_ROOT / "config.defaults.json").read_text())
+    defaults = read_layer(_ROOT / "config.defaults.jsonc")
     legacy = json.loads(json.dumps(defaults))
     legacy["mcpServers"]["web"]["config"]["search"]["brave"]["api_key"] = "ma-clef"
     legacy["mcpServers"]["web"]["config"]["search"]["order"] = ["ddg"]
@@ -666,3 +670,139 @@ def test_a_very_deeply_nested_layer_is_a_config_error(tmp_path):
     path.write_text("[" * 100000 + "]" * 100000)
     with pytest.raises(ValueError, match="deep.json"):
         read_layer(path)
+
+
+# ---------------------------------------------------------------------------
+# JSONC
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [
+    ('{"a": 1} // fin', {"a": 1}),
+    ('/* tête\n * suite */ {"a": /* ici */ 1}', {"a": 1}),
+    ('{"u": "https://x/y", "g": "/* pas un commentaire */"}',
+     {"u": "https://x/y", "g": "/* pas un commentaire */"}),
+    (r'{"q": "a\"// b", "r": "c\\"} // "d"', {"q": 'a"// b', "r": "c\\"}),
+    ('{"a": [1, 2,], "b": {"c": 1,},}', {"a": [1, 2], "b": {"c": 1}}),
+    ('{"a": 1, // "b": 2\n}', {"a": 1}),
+    ('{"a": 1, /* "b": 2, */\r\n /* c */ }', {"a": 1}),
+    ('{"a": ",}", "b": ["x,]", ",]",]}', {"a": ",}", "b": ["x,]", ",]"]}),
+    ('{"a": 1 // l\'un "deux\n, "b": 2 /**/}', {"a": 1, "b": 2}),
+])
+def test_jsonc_comments(tmp_path, text, expected):
+    path = tmp_path / "x.jsonc"
+    path.write_text(text, encoding="utf-8")
+    assert read_layer(path) == expected
+
+
+@pytest.mark.parametrize("text, where", [
+    ('[,]', "line 1"),
+    ('{,}', "line 1"),
+    ('{"a": [ /* vide */ , ]}', "line 1"),
+    ('{"a": [1,,]}', "line 1"),
+    ('{"a":,}', "line 1"),
+    ('{"a": 1,},', "line 1"),
+    ('/* un\ndeux */\n{"a": x}', "line 3 column 7"),
+    ('{"a": 1 /* jamais refermé }', "line 1 column 9"),
+    ('{"a": 1/**/2}', "line 1 column 12"),
+])
+def test_jsonc_errors_point_at_the_file_position(tmp_path, text, where):
+    path = tmp_path / "x.jsonc"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=where) as exc:
+        read_layer(path)
+    assert "n'est pas un JSONC valide" in str(exc.value)
+
+
+def test_blank_comments_keeps_positions_and_tells_whether_there_were_any():
+    text = '{"a": 1, // x\r\n "b": /* y\nz */ 2}'
+    blanked, found = blank_comments(text)
+    assert found and len(blanked) == len(text)
+    assert [i for i, c in enumerate(blanked) if c in "\r\n"] == [
+        i for i, c in enumerate(text) if c in "\r\n"]
+    assert blank_comments('{"u": "http://x"}') == ('{"u": "http://x"}', False)
+
+
+def test_json_stays_strict_and_points_to_jsonc(tmp_path):
+    path = tmp_path / "x.json"
+    path.write_text('{"a": 1} // non')
+    with pytest.raises(ValueError, match=r"\.jsonc"):
+        read_layer(path)
+    path.write_text('{"a": 1,}')
+    with pytest.raises(ValueError, match="n'est pas un JSON valide"):
+        read_layer(path)
+    path.write_text('{"a": }')
+    with pytest.raises(ValueError) as exc:
+        read_layer(path)
+    assert "jsonc" not in str(exc.value)
+
+
+def test_layers_are_read_as_utf8_with_or_without_bom(tmp_path, monkeypatch):
+    path = tmp_path / "x.jsonc"
+    path.write_bytes(b"\xef\xbb\xbf" + '{"a": "é"} // à'.encode())
+    assert read_layer(path) == {"a": "é"}
+    path.write_bytes('{"a": "é"}'.encode("cp1252"))
+    with pytest.raises(ValueError, match="UTF-8"):
+        read_layer(path)
+
+
+def test_jsonc_wins_layer_by_layer(tmp_path):
+    _write(tmp_path / "config.defaults.jsonc", {"port": 1})
+    _write(tmp_path / "config.site.json", {"host": "site"})
+    _write(tmp_path / "config.json", {"port": 2})
+    _write(tmp_path / "config.jsonc", {"port": 3})
+    paths, local = resolve_chain(None, tmp_path)
+    assert [p.name for p in paths] == ["config.defaults.jsonc", "config.site.json", "config.jsonc"]
+    assert local == tmp_path / "config.jsonc"
+    assert load_layers(paths, local).cfg == {"port": 3, "host": "site"}
+    infos, warnings = format_notes(paths)
+    assert len(infos) == 1 and "config.site.json lu" in infos[0]
+    assert len(warnings) == 1 and "config.json ignoré" in warnings[0]
+
+
+def test_json_alone_is_the_local_layer(tmp_path):
+    _write(tmp_path / "config.defaults.jsonc", {"port": 1})
+    _write(tmp_path / "config.json", {})
+    assert resolve_chain(None, tmp_path)[1] == tmp_path / "config.json"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_ignored_json_is_reported_on_stderr_for_the_default_chain_only(
+    tmp_path, monkeypatch, capsys, explicit
+):
+    _write(tmp_path / "config.json", {"port": 1})
+    _write(tmp_path / "config.jsonc", {"port": 2})
+    monkeypatch.chdir(tmp_path)
+    argv = ["mcp_proxy", "--print-config"] + (["--config", "config.json"] if explicit else [])
+    monkeypatch.setattr(sys, "argv", argv)
+    entry.main()
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"port": 1 if explicit else 2}
+    assert ("WARNING:" in captured.err) is not explicit
+
+
+def test_migrate_refuses_a_commented_jsonc_but_diff_does_not(tmp_path):
+    base = _write(tmp_path / "config.defaults.jsonc", {"port": 1})
+    local = tmp_path / "config.jsonc"
+    local.write_text('{"port": 1 /* note */}')
+    assert has_comments(local)
+    with pytest.raises(ValueError, match="commentaires"):
+        migrate_local([base, local], local)
+    assert local.read_text() == '{"port": 1 /* note */}'
+    assert [p.name for p in tmp_path.glob("*.bak")] == []
+    assert migration_diff([base, local], local)[0].removed == ["port"]
+    local.write_text('{"port": 1}')
+    migrate_local([base, local], local)
+    assert read_layer(local) == {}
+
+
+def test_shipped_defaults_use_comments_not_comment_keys():
+    path = _ROOT / "config.defaults.jsonc"
+    assert has_comments(path)
+    data = read_layer(path)
+    assert strip_comments(data) == data
+
+
+def test_shipped_defaults_have_no_trailing_comma():
+    """Lisibles d'un outil JSONC strict, qui refuse la virgule finale."""
+    text, _ = blank_comments((_ROOT / "config.defaults.jsonc").read_text(encoding="utf-8"))
+    assert blank_trailing_commas(text) == text

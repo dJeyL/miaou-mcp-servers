@@ -1,6 +1,6 @@
 """Recherche multi-moteurs de mcp_web : config, chaîne de repli, pauses.
 
-Config (bloc `config` de l'entrée `web` de config.json, clé `search`) :
+Config (bloc `config` de l'entrée `web` de config.jsonc, clé `search`) :
 
     "search": {
       "order": ["brave", "ollama", "ddg"],

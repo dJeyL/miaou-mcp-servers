@@ -62,9 +62,10 @@ vide. Ce qu'ils couvrent est jugé sur NOTRE lecture de la spec, aucun upstream 
 servant encore l'extension.
 `tests/test_proxy_layers.py` (config en couches, `state/`) joue les vecteurs de l'annexe A
 de la RFC 7386 sur `merge_patch`, et vérifie l'allègement comme PROPRIÉTÉ — config
-effective inchangée — sur une copie retouchée du vrai `config.defaults.json`, pas
+effective inchangée — sur une copie retouchée du vrai `config.defaults.jsonc`, pas
 seulement sur des dicts choisis. `--print-config` et `--migrate-config` passent par
-`entry.main()` (`monkeypatch.chdir` sur `tmp_path`, `sys.argv` remplacé).
+`entry.main()` (`monkeypatch.chdir` sur `tmp_path`, `sys.argv` remplacé). Les chaînes jetables y sont en
+`.json` comme en `.jsonc` : les deux formats sont pris en charge.
 `tests/test_proxy_configwatch.py` (surveillance de la config, lot AV) fait comme `main()`
 pour prendre sa référence — chaîne, couches, `prepare_config` — puis réécrit les fichiers
 d'une chaîne jetable sous `tmp_path` (apparition, retrait, commentaire seul, contenu

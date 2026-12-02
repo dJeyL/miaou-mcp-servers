@@ -31,7 +31,7 @@ client (clé `miaou/web` : titre, nom de site, URL finale, favicon) — cf. page
   - image_search(query, max_results=5) : recherche d'images, listée seulement si un
     moteur de la chaîne sait en chercher (Brave).
 
-Config (bloc `config` de l'entrée config.json) : clé `search`, ordre des moteurs
+Config (bloc `config` de l'entrée config.jsonc) : clé `search`, ordre des moteurs
 et clefs d'API, sinon BRAVE_API_KEY / OLLAMA_API_KEY dans l'environnement, ou
 `false` pour couper la recherche ; clé `fetch`, `false` pour retirer les fetch_*.
 
@@ -744,7 +744,7 @@ class WebServer(MiaouMCPBase):
 
 def build(config: dict | None = None) -> MCPServer:
     """Factory appelée par InProcessUpstream.start() du proxy : une instance
-    par entrée config.json, chacune avec sa config `search` (clefs, ordre) et
+    par entrée config.jsonc, chacune avec sa config `search` (clefs, ordre) et
     `fetch`. Lève SearchConfigError sur une config `search` invalide,
     WebConfigError sur une clé `fetch` qui n'est pas un booléen ou si fetch
     et recherche sont tous deux coupés."""

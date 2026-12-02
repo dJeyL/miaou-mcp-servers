@@ -24,7 +24,7 @@ miaou-mcp-servers/
 │   ├── upstream.py       # InProcess / Stdio / Http (ère négociée par `Client` ; skills : inprocess toujours, stdio/http relayées en ère moderne)
 │   ├── netproxy.py       # override --proxy / --noproxy
 │   ├── config.py         # load_config, build_upstreams
-│   ├── layers.py         # chaîne config.defaults → config.site → config.json, Merge Patch, ${VAR}, --migrate-config
+│   ├── layers.py         # chaîne config.defaults → config.site → config (.jsonc, ou .json), Merge Patch, ${VAR}, --migrate-config
 │   ├── configwatch.py    # lot AV : empreinte de la config fusionnée, chemins changés, prepare_config partagé avec main(), bind d'essai
 │   ├── state.py          # state/ : tokens.json, tools-cache.json, déplacement des anciens <config>-*.json
 │   ├── volatile.py       # secrets volatils (lot AU) : marqueurs {"volatile": clef} du config inprocess, résolution, masquage
@@ -93,9 +93,9 @@ miaou-mcp-servers/
 │   ├── test_proxy_llm.py  # relais LLM : config, en-têtes, garde, deux vrais uvicorn (flux SSE, départ du client)
 │   ├── test_proxy_selfupdate.py  # mise à jour par lui-même (lot AT) : vrais dépôts jetables, faux git, extension
 │   └── test_dev_auth_server.py  # serveur d'autorisation de développement (lot AB-1.3)
-├── config.defaults.json  # couche de BASE de la config, versionnée, lue telle quelle
-├── config.site.json      # (fork seulement, absent ici) valeurs communes d'une organisation
-├── config.json           # (gitignored) le propre d'une installation, par-dessus les deux
+├── config.defaults.jsonc # couche de BASE de la config, versionnée, lue telle quelle
+├── config.site.jsonc     # (fork seulement, absent ici) valeurs communes d'une organisation
+├── config.jsonc          # (gitignored) le propre d'une installation, par-dessus les deux
 ├── state/                # (gitignored) jetons OAuth, cache d'outils, self-update.json (HEAD d'avant une mise à jour)
 ├── requirements.txt      # pour les utilisateurs sans uv
 ├── pyproject.toml        # métadonnées projet + config pytest (asyncio_mode=auto) + groupe dev
@@ -132,7 +132,7 @@ Deux points qu'on ne devine pas depuis le tableau :
   ne sert plus par défaut.
 - **`mcp_ddg` et `mcp_brave` ont été supprimés** (2026-10-17) — remplacés par
   `search`/`image_search` de `mcp_web`, dont les moteurs `ddg` et `brave` reprennent
-  leur code. Les ports 8769 et 8770 sont libres ; un `config.json` qui patchait encore
+  leur code. Les ports 8769 et 8770 sont libres ; un `config.jsonc` qui patchait encore
   leurs entrées fait refuser le démarrage avec un message qui dit quoi retirer.
 - **Pas d'outil sans config fonctionnelle** — `mcp_web` refuse de s'initialiser si
   `config.search.order` ne cite que des moteurs non configurés (ce qui emporte aussi ses `fetch_*`). Côté proxy, l'upstream est
@@ -159,7 +159,7 @@ uv run --directory servers python -m mcp_web         # HTTP 127.0.0.1:8768
 uv run --directory servers python -m mcp_docs        # HTTP 127.0.0.1:8771
 
 # Proxy (agrège tout sur un seul port)
-uv run mcp_proxy                        # config.defaults.json + config.site.json + config.json
+uv run mcp_proxy                        # config.defaults.jsonc + config.site.jsonc + config.jsonc
 uv run mcp_proxy --print-config         # config effective, secrets masqués
 uv run mcp_proxy --migrate-config       # allège un config.json à l'ancienne (sauvegarde .bak)
 uv run mcp_proxy --migrate-config --diff  # le même allègement en diff (secrets masqués), sans écrire
@@ -269,7 +269,7 @@ qui porte les tokens côté serveur — cf. brief D6 de MIAOU.
 
 Le proxy sait néanmoins exiger une autorisation OAuth de ses clients, et en obtenir
 auprès de serveurs tiers (campagne AB) — **désactivé par défaut** dans les deux sens :
-sans clé `auth` dans `config.json`, le comportement est celui d'avant le lot, à
+sans clé `auth` dans `config.jsonc`, le comportement est celui d'avant le lot, à
 l'octet près. Détail : `docs/auth.md`.
 
 Deux surfaces sont gardées par l'origine (`origin_guard.loopback_same_origin`) : elles
@@ -438,14 +438,17 @@ lots — piège déjà payé côté MIAOU.
   `restartable()` source unique avec le SIGUSR1, refus dans l'ordre, `ExitRequest`
   au premier code, `ProcessIdentity` —, durée de la relance non bornée si uv
   télécharge), l'override `--proxy`/`--noproxy` (`ALL_PROXY` compris) et ses trois
-  chemins d'application, le format de `config.json` ; config en couches
-  (`layers.py` : chaîne `config.defaults.json` → `config.site.json` → `config.json`,
-  `--config` répétable qui la remplace, JSON Merge Patch sans variante, `${VAR}`
+  chemins d'application, le format de `config.jsonc` ; config en couches
+  (`layers.py` : chaîne `config.defaults.jsonc` → `config.site.jsonc` → `config.jsonc`,
+  JSONC à virgule finale admise (`blank_comments`, `blank_trailing_commas`), `.json` strict en repli couche par couche et
+  ignoré avec avertissement si le `.jsonc` existe (`format_notes`), UTF-8 explicite,
+  `--config` répétable qui remplace la chaîne sans chercher de voisin, JSON Merge Patch sans variante, `${VAR}`
   substitué APRÈS la fusion et hors clés `_comment*` (pas d'imbrication des défauts),
   `disabled` booléen strict, `miaou_dist` résolu contre la couche qui le déclare,
   `--print-config` masqué (sous-arbres, query d'URL ; `args` jamais masqués, un secret
   va dans `env`), `--migrate-config` (et `--diff`, aperçu masqué sans écriture) et son
   contrat de config effective inchangée vérifié avant d'écrire, `_comment` retirés,
+  refus sur un `.jsonc` commenté (`has_comments`),
   absences listées et jamais neutralisées d'office, `.bak` jamais écrasée), secrets
   volatils (marqueur `{"volatile": clef}`
   dans le `config` d'un inprocess seulement, une clef par upstream, erreur de config
@@ -472,7 +475,7 @@ lots — piège déjà payé côté MIAOU.
   `aggregate_instructions` (consigne de portée serveur : les trois captures par type
   d'upstream, la section titrée par le préfixe d'outil, l'écriture différée après
   `start()`, le préambule non préfixé que le client re-préfixant doit réécrire, la
-  clé `instructions` d'une entrée `config.json` ajoutée après le texte de
+  clé `instructions` d'une entrée `config.jsonc` ajoutée après le texte de
   l'upstream et avant le bloc des skills, sans re-préfixage de ses URI).
   Ère des upstreams stdio/http : `Client(<transport>, mode, cache=None)` du SDK
   (sonde `server/discover`, repli sur `initialize` y compris sur délai de 10 s et
@@ -510,7 +513,7 @@ lots — piège déjà payé côté MIAOU.
   heuristique masque un `git pull`, table de types
   `_MEDIA_TYPES` contre le registre Windows, fichiers cachés refusés (`:` et nom court
   8.3 compris, jugés sur le chemin résolu), `check_config` neutralisé (404 et non 500
-  sur dossier absent), refus de démarrer sur `config.json`/
+  sur dossier absent), refus de démarrer sur `config.json`/`config.jsonc`/
   `.git` dans le dossier, avertissements sur `miaou.html`/manifeste/icônes lues dans
   `icons[].src`, et `miaou_dist/` versionné vide pour le `COPY` du `Dockerfile`.
   Relais LLM (`llm_relay.py`, clé `llm`) : `/llm/<slug>/<reste>` → `<base_url>/<reste>`,

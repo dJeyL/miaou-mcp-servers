@@ -4,16 +4,20 @@ allègement d'une config à l'ancienne.
 La config effective est la fusion d'une chaîne de fichiers, du plus général au
 plus particulier :
 
-- `config.defaults.json` — versionné dans le dépôt public, la base ;
-- `config.site.json` — ABSENT du dépôt public, posé par un fork (valeurs
+- `config.defaults.jsonc` — versionné dans le dépôt public, la base ;
+- `config.site.jsonc` — ABSENT du dépôt public, posé par un fork (valeurs
   communes d'une organisation). Comme il n'existe pas en amont, un merge
   amont → fork n'y crée jamais de conflit : c'est sa raison d'être ;
-- `config.json` — gitignoré, le spécifique d'une installation (clefs,
+- `config.jsonc` — gitignoré, le spécifique d'une installation (clefs,
   overrides).
 
+Chacun peut aussi s'écrire en `.json`, sans commentaires : le `.jsonc` l'emporte
+s'il existe, l'autre est alors ignoré et signalé (`format_notes`). Le choix se
+fait couche par couche.
+
 Chacun est facultatif, mais il en faut au moins un. `--config` (répétable)
-remplace la chaîne entière : `--config autre.json` seul lit ce seul fichier,
-comme avant les couches.
+remplace la chaîne entière : `--config autre.json` seul lit ce seul fichier, sans
+chercher de voisin en `.jsonc`.
 
 La fusion est JSON Merge Patch (RFC 7386), sans variante maison : les objets
 fusionnent récursivement, `null` supprime la clé, tout le reste REMPLACE —
@@ -36,9 +40,9 @@ from typing import Any
 from .volatile import format_path, get_at, iter_markers
 
 
-DEFAULTS_FILE = "config.defaults.json"
-SITE_FILE = "config.site.json"
-LOCAL_FILE = "config.json"
+DEFAULTS_FILE = "config.defaults.jsonc"
+SITE_FILE = "config.site.jsonc"
+LOCAL_FILE = "config.jsonc"
 DEFAULT_CHAIN = (DEFAULTS_FILE, SITE_FILE, LOCAL_FILE)
 
 # Clé racine dont la valeur est un chemin relatif AU FICHIER qui la déclare :
@@ -53,8 +57,8 @@ class LoadedConfig:
     # Fichiers effectivement lus, dans l'ordre de fusion.
     layers: list[Path]
     # Dernier maillon de la chaîne, lu ou non : cible de --migrate-config, et
-    # emplacement de `state/`. Pour la chaîne par défaut, `config.json` même
-    # absent.
+    # emplacement de `state/`. Pour la chaîne par défaut, `config.jsonc` si
+    # ni lui ni `config.json` n'existe.
     local: Path
     # Fichier contre lequel résoudre un `miaou_dist` relatif : la dernière
     # couche qui le déclare.
@@ -69,7 +73,7 @@ class LoadedConfig:
     unset_vars: list[tuple[str, str]] = field(default_factory=list)
     # Secrets volatils déclarés par une couche et remplacés, dans la config
     # effective, par une chaîne en clair : (chemin, clef, couche qui déclare).
-    # Le mot de passe resté dans `config.json` alors que le fork pose le
+    # Le mot de passe resté dans `config.jsonc` alors que le fork pose le
     # marqueur — à signaler pour pousser la migration (lot AU).
     plain_over_volatile: list[tuple[str, str, Path]] = field(default_factory=list)
 
@@ -87,11 +91,79 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return result
 
 
-def read_layer(path: Path) -> dict[str, Any]:
+# Une chaîne JSON (reconnue pour être sautée : `"https://…"` n'ouvre pas un
+# commentaire) ou un commentaire. Un `/*` jamais refermé n'est pas reconnu :
+# il reste dans le texte, et le parseur JSON le refuse à sa position.
+_JSONC_TOKEN_RE = re.compile(
+    r'"[^"\\]*(?:\\.[^"\\]*)*"|//[^\r\n]*|/\*.*?\*/', re.DOTALL
+)
+
+
+def blank_comments(text: str) -> tuple[str, bool]:
+    """(texte aux commentaires `//` et `/* */` blanchis, en portait-il ?).
+    Blanchis et non retirés : lignes et colonnes des erreurs restent celles du
+    fichier."""
+    found = False
+
+    def blank(m: re.Match[str]) -> str:
+        nonlocal found
+        token = m.group(0)
+        if token.startswith('"'):
+            return token
+        found = True
+        return re.sub(r"[^\r\n]", " ", token)
+
+    return _JSONC_TOKEN_RE.sub(blank, text), found
+
+
+_TRAILING_COMMA_RE = re.compile(
+    r'"[^"\\]*(?:\\.[^"\\]*)*"|,(?=[ \t\r\n]*[}\]])', re.DOTALL
+)
+
+
+def blank_trailing_commas(text: str) -> str:
+    """Blanchit la virgule qui précède `}` ou `]`, sur un texte déjà sans
+    commentaires. Il faut un élément avant elle : `[,]` et `{,}` restent tels
+    quels, donc refusés ; `[1,,]` aussi, il lui reste une virgule."""
+
+    def blank(m: re.Match[str]) -> str:
+        if m.group(0) != ",":
+            return m.group(0)
+        before = text[: m.start()].rstrip()
+        return "," if before.endswith(("[", "{")) else " "
+
+    return _TRAILING_COMMA_RE.sub(blank, text)
+
+
+def _is_jsonc(path: Path) -> bool:
+    return path.suffix.lower() == ".jsonc"
+
+
+def _read_text(path: Path) -> str:
+    # UTF-8 explicite : le défaut de Python est celui de la locale, cp1252 sous
+    # Windows. `-sig` : le BOM qu'y posent certains éditeurs.
     try:
-        data = json.loads(path.read_text())
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"La config '{path}' n'est pas encodée en UTF-8 : {e}") from e
+
+
+def has_comments(path: Path) -> bool:
+    """La couche est-elle un `.jsonc` qui porte au moins un commentaire ?"""
+    return _is_jsonc(path) and blank_comments(_read_text(path))[1]
+
+
+def read_layer(path: Path) -> dict[str, Any]:
+    jsonc = _is_jsonc(path)
+    text = _read_text(path)
+    try:
+        data = json.loads(blank_trailing_commas(blank_comments(text)[0]) if jsonc else text)
     except json.JSONDecodeError as e:
-        raise ValueError(f"La config '{path}' n'est pas un JSON valide : {e}") from e
+        kind = "JSONC" if jsonc else "JSON"
+        hint = ""
+        if not jsonc and blank_comments(text)[1]:
+            hint = " (les commentaires ne sont acceptés que dans un fichier .jsonc)"
+        raise ValueError(f"La config '{path}' n'est pas un {kind} valide : {e}{hint}") from e
     except RecursionError:
         raise ValueError(f"La config '{path}' est imbriquée trop profondément.") from None
     if not isinstance(data, dict):
@@ -101,9 +173,31 @@ def read_layer(path: Path) -> dict[str, Any]:
     return data
 
 
+def _json_twin(path: Path) -> Path:
+    return path.with_suffix(".json")
+
+
+def format_notes(paths: list[Path]) -> tuple[list[str], list[str]]:
+    """(infos, avertissements) sur l'extension des couches de la chaîne PAR
+    DÉFAUT : celles lues en `.json`, et les `.json` qu'un `.jsonc` masque.
+    Un `--config` explicite n'en appelle aucun : le fichier nommé est lu."""
+    infos: list[str] = []
+    warnings: list[str] = []
+    for path in paths:
+        if not _is_jsonc(path):
+            infos.append(
+                f"{path} lu en JSON ; {path.with_suffix('.jsonc').name} serait lu de "
+                f"préférence, et admet des commentaires."
+            )
+        elif _json_twin(path).exists():
+            warnings.append(f"{_json_twin(path)} ignoré : {path} existe et l'emporte.")
+    return infos, warnings
+
+
 def resolve_chain(explicit: list[str] | None, base_dir: Path | None = None) -> tuple[list[Path], Path]:
     """(fichiers à lire, maillon local). Explicite : tous doivent exister.
-    Par défaut : ceux de `DEFAULT_CHAIN` qui existent, au moins un."""
+    Par défaut : ceux de `DEFAULT_CHAIN` qui existent, au moins un ; chacun en
+    `.jsonc`, ou à défaut en `.json`."""
     if explicit:
         paths = [Path(p) for p in explicit]
         missing = [str(p) for p in paths if not p.exists()]
@@ -111,12 +205,16 @@ def resolve_chain(explicit: list[str] | None, base_dir: Path | None = None) -> t
             raise ValueError(f"config introuvable : {', '.join(missing)}.")
         return paths, paths[-1]
     base = base_dir or Path(".")
-    chain = [base / name for name in DEFAULT_CHAIN]
+    chain = []
+    for name in DEFAULT_CHAIN:
+        path = base / name
+        twin = _json_twin(path)
+        chain.append(twin if not path.exists() and twin.exists() else path)
     present = [p for p in chain if p.exists()]
     if not present:
         raise ValueError(
-            f"aucune config trouvée (ni {', '.join(DEFAULT_CHAIN)}) dans "
-            f"'{base.resolve()}'."
+            f"aucune config trouvée (ni {', '.join(DEFAULT_CHAIN)}, ni leur "
+            f"équivalent .json) dans '{base.resolve()}'."
         )
     return present, chain[-1]
 
@@ -189,8 +287,8 @@ def interpolate_env(
 ) -> Any:
     """Substitue `${VAR}` dans les CHAÎNES de la config fusionnée.
 
-    Après la fusion et non par couche : une valeur littérale de `config.json`
-    qui remplace un `${ORG_API_SECRET}` de `config.site.json` ne doit rien exiger
+    Après la fusion et non par couche : une valeur littérale de `config.jsonc`
+    qui remplace un `${ORG_API_SECRET}` de `config.site.jsonc` ne doit rien exiger
     de l'environnement. Les clés `_comment*` (même périmètre que `strip_comments`)
     sont laissées intactes : ignorées par le proxy, elles citent la syntaxe sans
     l'employer. Les autres clés à souligné, `_JAVA_OPTIONS` d'un `env` par
@@ -436,17 +534,23 @@ def _slim_local(paths: list[Path], local: Path) -> tuple[dict[str, Any], Slimmed
 def migrate_local(paths: list[Path], local: Path) -> Slimmed:
     """Réécrit `local` allégé de ce que les couches précédentes portent déjà,
     après l'avoir sauvegardé en `<local>.bak`. Refuse si la sauvegarde existe
-    déjà (une seconde migration écraserait l'original) ou si `local` est la
-    seule couche (rien à retrancher)."""
+    déjà (une seconde migration écraserait l'original), si `local` est la seule
+    couche (rien à retrancher), ou s'il porte des commentaires : la
+    resérialisation les perdrait, et ce sont les notes de l'opérateur."""
     backup = local.with_name(local.name + ".bak")
     _, result = _slim_local(paths, local)
+    if has_comments(local):
+        raise ValueError(
+            f"'{local}' porte des commentaires, que la réécriture perdrait : refusé, "
+            f"rien n'est écrit. L'alléger à la main, d'après --migrate-config --diff."
+        )
     if backup.exists():
         raise ValueError(
             f"'{backup}' existe déjà : la retirer d'abord (elle garde peut-être "
             f"l'original d'une migration précédente)."
         )
 
-    # copy2 garde le mode : un config.json en 0600 (il porte des secrets) ne
+    # copy2 garde le mode : un config.jsonc en 0600 (il porte des secrets) ne
     # doit pas devenir lisible de tous par sa sauvegarde ni par sa réécriture.
     tmp = local.with_name(local.name + ".tmp")
     try:
@@ -457,7 +561,7 @@ def migrate_local(paths: list[Path], local: Path) -> Slimmed:
         # d'un fichier qui n'est pas le nôtre.
         tmp.unlink(missing_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(result.content, indent=2, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())

@@ -19,12 +19,12 @@ Pour connecter les serveurs depuis MIAOU → Paramètres → Serveurs MCP :
 (préfixe `http://127.0.0.1` pour toutes les URLs)
 
 En pratique : passer par le **proxy** expose tous les outils préfixés sur un seul port.
-Les noms exposés côté proxy dépendent des clés dans `config.json` (`mcpServers`).
+Les noms exposés côté proxy dépendent des clés dans `config.jsonc` (`mcpServers`).
 
 
 ## MIAOU servi par le proxy (`/app/`, lot AO)
 
-Quand `config.json` porte `miaou_dist` (dossier `dist/` d'un clone de MIAOU), le proxy
+Quand `config.jsonc` porte `miaou_dist` (dossier `dist/` d'un clone de MIAOU), le proxy
 sert MIAOU à `http://<hôte>:<port>/app/` et redirige `/` vers `/app/` (détail :
 `docs/proxy.md`, « MIAOU servi sous `/app/` »). Ce que ça engage côté MIAOU :
 
@@ -40,7 +40,7 @@ sert MIAOU à `http://<hôte>:<port>/app/` et redirige `/` vers `/app/` (détail
   cache).
 - Types fixés par le proxy pour `.html`, `.js`, `.json`, `.webmanifest`, `.png`,
   `.svg`, `.ico` ; une autre extension dépend du `mimetypes` de la machine.
-- Aucun fichier caché n'est servi, et un `dist/` qui contient `config.json` ou `.git`
+- Aucun fichier caché n'est servi, et un `dist/` qui contient `config.json`, `config.jsonc` ou `.git`
   est refusé au démarrage.
 - `/app/` reste public quand l'auth entrante du proxy est active.
 
@@ -337,8 +337,8 @@ ni sonde ni cadence côté proxy.
 | `config.checked_at` | date ISO 8601 UTC de cette lecture |
 
 **Ce qui compte comme changement** : le contenu fusionné des couches, AVANT substitution
-des `${VAR}`, sans les clefs `_comment*`. Un fichier ré-enregistré à l'identique, ou
-reformaté, ou dont seul un commentaire change, reste `unchanged`. Un `config.json` apparu
+des `${VAR}`, sans les clefs `_comment*` ni les commentaires JSONC. Un fichier ré-enregistré à l'identique, ou
+reformaté, ou dont seul un commentaire change, reste `unchanged`. Un `config.jsonc` apparu
 ou retiré depuis le démarrage compte (chaîne par défaut) ; un `--config` disparu rend
 `invalid`. Une variable d'environnement changée n'est pas une modification de config.
 

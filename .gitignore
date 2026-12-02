@@ -1,5 +1,7 @@
 config.json
 config.json.bak
+config.jsonc
+config.jsonc.bak
 .env
 # Jetons OAuth et cache d'outils (state/), et leurs anciens noms d'avant ce
 # dossier, que le proxy y déplace au démarrage.

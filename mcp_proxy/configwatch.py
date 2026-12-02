@@ -16,7 +16,7 @@ une relecture ultérieure : une édition faite pendant le démarrage passerait
 sinon pour l'état initial, et ne serait jamais signalée.
 
 **La chaîne est re-résolue à chaque lecture**, avec les mêmes arguments : un
-`config.json` apparu depuis le démarrage compte, un `--config` disparu rend la
+`config.jsonc` apparu depuis le démarrage compte, un `--config` disparu rend la
 config invalide. Rien ici ne lève : un JSON à moitié écrit par un éditeur
 rend `invalid` avec sa cause, et redevient `changed` à la lecture suivante.
 
@@ -180,7 +180,7 @@ def prepare_config(loaded: LoadedConfig, options: LaunchOptions) -> Prepared:
     if options.with_dev_auth is not None:
         # Le serveur de développement EST l'émetteur : on le pose dans la config
         # avant résolution, pour que --with-dev-auth suffise sans éditer
-        # config.json. Une clé `auth` déjà présente n'est pas écrasée — la
+        # config.jsonc. Une clé `auth` déjà présente n'est pas écrasée — la
         # config explicite de l'utilisateur prime toujours sur la commodité.
         dev_auth_url = f"http://127.0.0.1:{options.with_dev_auth}"
         if not isinstance(cfg.get("auth"), dict):

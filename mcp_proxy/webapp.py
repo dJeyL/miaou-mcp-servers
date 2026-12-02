@@ -1,4 +1,4 @@
-"""MIAOU servi par le proxy : clé `miaou_dist` de `config.json`, routes `/app/`.
+"""MIAOU servi par le proxy : clé `miaou_dist` de `config.jsonc`, routes `/app/`.
 
 Le proxy sert le dossier `dist/` d'un clone de MIAOU, et lui seul : `/app/`
 rend `miaou.html` (qui ne s'appelle pas `index.html`), le reste du dossier est
@@ -28,7 +28,7 @@ MANIFEST = "manifest.webmanifest"
 # Entrées dont la présence dans le dossier désigné trahit un dossier trop large
 # (la racine du dépôt MIAOU plutôt que son `dist/`) : servir ce dossier
 # exposerait sa config au réseau dès que `host` vaut 0.0.0.0.
-_FORBIDDEN_ENTRIES = ("config.json", ".git")
+_FORBIDDEN_ENTRIES = ("config.json", "config.jsonc", ".git")
 
 # Types servis, posés explicitement plutôt que demandés à `mimetypes` : sous
 # Windows, le module lit le registre, dont les entrées remplacent ses valeurs
@@ -55,7 +55,7 @@ def media_type_for(path: str | os.PathLike[str]) -> str | None:
 def resolve_miaou_dist(cfg: dict[str, Any], config_path: str | Path) -> Path | None:
     """Chemin absolu du dossier à servir, ou None si la clé est absente.
 
-    Relatif au fichier `config.json`, pas au répertoire courant (qui dépend de
+    Relatif au fichier `config.jsonc`, pas au répertoire courant (qui dépend de
     la façon de lancer le proxy). `null` et `""` valent absence. Lève
     `ValueError` sur une valeur qui n'est pas une chaîne, et sur un dossier qui
     contient l'une des `_FORBIDDEN_ENTRIES` : refus de démarrer, parce que

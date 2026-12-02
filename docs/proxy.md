@@ -45,7 +45,7 @@ serveurs upstream servis :
 - `--noproxy` : force l'absence de proxy (les 6 variantes supprimées/non transmises).
 
 Absolus : ils priment sur toute variable déjà présente dans l'environnement du process
-proxy **et** sur un `env` explicite d'une entrée `config.json` — pas seulement sur un
+proxy **et** sur un `env` explicite d'une entrée `config.jsonc` — pas seulement sur un
 héritage implicite. Sans l'un ou l'autre, comportement inchangé.
 
 Trois chemins d'application distincts selon le type d'upstream :
@@ -62,7 +62,7 @@ Trois chemins d'application distincts selon le type d'upstream :
   proxy du process proxy ne sont **jamais** vues par un subprocess sauf si explicitement
   posées dans son `env`. `build_upstreams` fusionne donc les overrides dans le `env` de
   chaque `StdioUpstream` via `merge_proxy_env_overrides` (CLI par-dessus `env` de
-  config.json, `--noproxy` retire même une entrée explicite).
+  config.jsonc, `--noproxy` retire même une entrée explicite).
 - **http** : rien à faire non plus, mais pour une raison différente des inprocess — le
   client httpx2 de l'upstream (`HttpUpstream._build_http_client`, seul client qu'il
   emploie depuis le SDK 2.x, qui ne le construit plus à notre place) garde le défaut
@@ -588,7 +588,7 @@ déclare. **Le titre de section est le préfixe d'outil** (`bench` pour
 modèle sans convention supplémentaire à lui faire connaître. La section d'un
 upstream qui sert des skills se TERMINE par un bloc généré (cf. « Extension
 Skills » ci-dessous), et un upstream qui en sert sans déclarer d'instructions a
-une section pour ce bloc seul. La clé `instructions` d'une entrée `config.json`
+une section pour ce bloc seul. La clé `instructions` d'une entrée `config.jsonc`
 ajoute une consigne de l'opérateur (`Upstream.config_instructions`, posée par
 `build_upstreams()`) : elle suit le texte de l'upstream et précède le bloc des skills,
 ou ouvre seule la section d'un upstream muet. Un upstream sans instructions ni skills n'a pas
@@ -610,7 +610,7 @@ Quatre points qui ne se devinent pas :
   plusieurs serveurs re-préfixe (MIAOU expose `miaou-proxy__bench__echo`, et le
   slug est celui de la carte serveur : `proxy` ailleurs) : la forme est alors
   fausse d'un cran, et c'est à ce client de réécrire la phrase — il est seul à
-  connaître le slug sous lequel il publie ce proxy. Le mettre en `config.json`
+  connaître le slug sous lequel il publie ce proxy. Le mettre en `config.jsonc`
   dupliquerait une information qui vit chez le client, avec dérive garantie au
   premier renommage de carte serveur.
 
@@ -847,7 +847,7 @@ fichier binaire sort en `EmbeddedResource` après l'étiquette ; après un `SKIL
 note liste les autres fichiers de la skill par URI absolue. Aucune approbation : c'est
 l'affaire du client.
 
-## Configuration du proxy (`config.json`)
+## Configuration du proxy (`config.jsonc`)
 
 ### Couches (`layers.py`)
 
@@ -856,18 +856,31 @@ fichier lu s'il existe (au moins un) :
 
 | Fichier | Versionné | Rôle |
 |---|---|---|
-| `config.defaults.json` | dépôt public | la base, documentée par ses `_comment` ; se lit, ne se copie plus |
-| `config.site.json` | fork seulement | valeurs communes d'une organisation (upstreams internes, URL, realms) |
-| `config.json` | jamais | le propre d'une installation : clefs, identifiants, overrides |
+| `config.defaults.jsonc` | dépôt public | la base, documentée par ses commentaires ; se lit, ne se copie plus |
+| `config.site.jsonc` | fork seulement | valeurs communes d'une organisation (upstreams internes, URL, realms) |
+| `config.jsonc` | jamais | le propre d'une installation : clefs, identifiants, overrides |
 
-`config.site.json` est **absent du dépôt public, à dessein** : un fichier qui n'existe
-pas en amont ne crée aucun conflit quand le fork merge l'amont — un `config.site.json`
+Les couches sont des **JSONC** : `blank_comments` blanchit les commentaires `//` et
+`/* */` (chaînes sautées, lignes et colonnes des erreurs conservées) avant `json.loads`,
+et `blank_trailing_commas` la virgule finale (`[,]`, `{,}` et `[1,,]` restent refusés) ; rien
+d'autre de JSON5. `config.defaults.jsonc` n'emploie pas de virgule finale, pour rester lisible
+d'un outil JSONC strict (testé). Chaque couche de la chaîne par défaut peut aussi
+s'écrire en `.json`, strict (un commentaire y est refusé, l'erreur renvoie vers `.jsonc`).
+Le choix se fait couche par couche : le `.jsonc` l'emporte, et le `.json` voisin est
+ignoré avec un `WARNING:` sur stderr (émis aussi sous `--print-config` et
+`--migrate-config`) ; un `.json` seul est lu avec une ligne d'info (`format_notes`). Un
+`--config` explicite lit le fichier nommé, sans chercher de voisin ni rien signaler.
+Lecture en UTF-8 explicite (BOM toléré) : le défaut de Python est cp1252 sous Windows.
+Les clés `_comment*` restent ignorées dans les deux formats.
+
+`config.site.jsonc` est **absent du dépôt public, à dessein** : un fichier qui n'existe
+pas en amont ne crée aucun conflit quand le fork merge l'amont — un `config.site.jsonc`
 public, même vide, en recréerait un à chaque retouche. Il n'est pas gitignoré non plus,
 pour que le fork le committe sans toucher au `.gitignore`.
 
 `--config` (répétable) **remplace** la chaîne : `--config autre.json` seul lit ce seul
 fichier, comme avant les couches, et `--config a.json --config b.json` pose `b` sur
-`a`. Le dernier fichier de la chaîne (`config.json` pour la chaîne par défaut, même
+`a`. Le dernier fichier de la chaîne (`config.jsonc` pour la chaîne par défaut, même
 absent) est le **maillon local** : cible de `--migrate-config`, emplacement de
 `state/`. Le démarrage journalise la chaîne lue (`Config : a + b`).
 
@@ -894,8 +907,8 @@ seulement ces formes : **pas d'imbrication** (`${A:-${B}}` : le défaut s'arrêt
 premier `}`, il reste un `}` et un `${B` littéraux), pas de substitution dans un
 défaut, pas d'opérateurs `:?`/`:+`/`?`/`+` — une expression non reconnue reste telle
 quelle, sans signalement (compose, lui, lèverait pour `${A:?erreur}`). Substitué
-**après** la fusion : une valeur littérale de `config.json` qui remplace un
-`${ORG_API_SECRET}` de `config.site.json` n'exige rien de l'environnement. Une variable
+**après** la fusion : une valeur littérale de `config.jsonc` qui remplace un
+`${ORG_API_SECRET}` de `config.site.jsonc` n'exige rien de l'environnement. Une variable
 absente sans défaut devient `""` et est signalée au démarrage avec sa clé, comme le
 fait compose — et une clé vide fait déjà écarter un moteur ou refuser un serveur
 (« pas d'outil sans config fonctionnelle »). Clés `_comment*` jamais substituées (un
@@ -927,18 +940,20 @@ réduit l'exposition, elle ne la garantit pas — un nom de clé imprévu passe 
 **`--migrate-config`** allège le maillon local et quitte. Contrat : la config
 effective est INCHANGÉE — `merge_patch(base, allégé) == merge_patch(base, local)` aux
 `_comment*` près, propriété testée sur une copie retouchée du vrai
-`config.defaults.json` ET vérifiée à chaque exécution (`_slim_local`, donc aussi pour
+`config.defaults.jsonc` ET vérifiée à chaque exécution (`_slim_local`, donc aussi pour
 `--diff`) : si l'égalité ne tient pas, refus avant toute écriture. Sont retirées les valeurs identiques à la fusion des couches
 qui le précèdent, et **tous** les `_comment*`, changés ou non (ils documentent la
 base ; une copie locale ne fait que vieillir). Pas de comparaison à l'historique des
 samples : une valeur copiée d'un ancien sample et changée depuis en amont reste comme
 override, visible au diff. Les clés de la base absentes du fichier sont **listées,
 jamais neutralisées d'office** : la fusion les ajoute déjà, migration ou non, et dans
-un `config.json` léger l'absence veut dire « hériter » — un `disabled: true` écrit
+un `config.jsonc` léger l'absence veut dire « hériter » — un `disabled: true` écrit
 d'office y couperait un serveur. Pour une config à l'ancienne, c'est la liste à
 relire (serveur ôté de la copie qui revient actif). Sauvegarde en `<fichier>.bak`
 (mode conservé, le fichier porte des secrets) ; refus si elle existe déjà, une
-seconde migration écraserait l'original. La réécriture passe par `<fichier>.tmp` créé
+seconde migration écraserait l'original ; refus aussi sur un `.jsonc` commenté
+(`has_comments`), que la resérialisation dépouillerait des notes de l'opérateur — `--diff`
+reste permis, et le démarrage le propose à la place. La réécriture passe par `<fichier>.tmp` créé
 en `O_EXCL` (un `.tmp` périmé, lien symbolique compris, est retiré d'abord), `fsync`
 puis `os.replace` ; sur échec, `.tmp` et sauvegarde sont retirés et l'original reste. Jamais de réécriture au démarrage : le
 proxy se borne à la proposer tant que le maillon local répète la base
@@ -976,8 +991,8 @@ la substitue au marqueur, dans une copie de la config, juste avant
   résolu.
 - `--print-config` affiche le marqueur tel quel : c'est un nom, pas une valeur.
 - **Avertissement de migration.** Un marqueur posé par une couche (typiquement
-  `config.site.json` d'un fork) et remplacé, dans la config effective, par une
-  chaîne d'une couche suivante (le mot de passe resté dans `config.json`) est
+  `config.site.jsonc` d'un fork) et remplacé, dans la config effective, par une
+  chaîne d'une couche suivante (le mot de passe resté dans `config.jsonc`) est
   signalé au démarrage, une ligne `WARNING:` par chemin (jaune sur un terminal,
   comme les avertissements d'uvicorn ; `logging._warn`). La valeur en clair
   continue de servir : rien n'est refusé.
@@ -1156,7 +1171,7 @@ préfère réellement lire `os.environ` (un seul jeu de valeurs par process).
 
 ## MIAOU servi sous `/app/` (clé `miaou_dist`)
 
-Une clé racine de `config.json` désigne le **dossier** `dist/` d'un clone de MIAOU.
+Une clé racine de `config.jsonc` désigne le **dossier** `dist/` d'un clone de MIAOU.
 Le proxy le sert alors, à côté de `/mcp`, pour que MIAOU puisse être ouvert en
 `http://127.0.0.1:<port>/app/` plutôt qu'en `file://` — condition pour l'installer
 comme application (une PWA ne s'installe pas depuis un fichier). Code : `webapp.py`.
@@ -1209,8 +1224,8 @@ le nom court 8.3 d'un fichier caché (`GITKEE~1`) est donc un 404 aussi. Le test
 résolution, faute de Windows en CI.
 
 **Démarrage : un refus, des avertissements.**
-- **Refus** (`ValueError`, sortie en erreur) si le dossier contient `config.json` ou
-  `.git` (`_FORBIDDEN_ENTRIES`) : c'est la racine du dépôt MIAOU, pas son `dist/`, et la
+- **Refus** (`ValueError`, sortie en erreur) si le dossier contient `config.json`,
+  `config.jsonc` ou `.git` (`_FORBIDDEN_ENTRIES`) : c'est la racine du dépôt MIAOU, pas son `dist/`, et la
   servir exposerait sa config au réseau dès que `host` vaut `0.0.0.0`.
 - **Avertissements** (`miaou_dist_warnings`, au journal), le proxy démarrant quand
   même — une indisponibilité de MIAOU n'éteint pas les outils MCP : dossier
@@ -1228,9 +1243,9 @@ résolution, faute de Windows en CI.
 versionner une copie embarquée de MIAOU sans toucher au `.gitignore` (ce qui lui
 coûterait un conflit à chaque merge de l'amont) ; ici, une copie posée pour un build
 apparaît donc en non suivi, à ne pas committer : copier le `dist/` de MIAOU
-dedans AVANT le build, et poser `"miaou_dist": "miaou_dist"` dans le `config.json`
-copié dans l'image (le `Dockerfile` copie la chaîne : `config.defaults.json`, puis
-`config.site.json` et `config.json` s'ils existent). Sans copie préalable, l'image se
+dedans AVANT le build, et poser `"miaou_dist": "miaou_dist"` dans le `config.jsonc`
+copié dans l'image (le `Dockerfile` copie la chaîne : `config.defaults.jsonc`, puis
+`config.site.jsonc` et `config.jsonc` s'ils existent). Sans copie préalable, l'image se
 construit quand même ; le proxy
 avertit alors au démarrage si la clé est posée, et ne sert rien si elle ne l'est pas.
 
@@ -1266,12 +1281,12 @@ client pour la requête, de l'amont pour la réponse, chaque occurrence d'un nom
 répété), une chaîne pose une valeur fixe (`${VAR}` compris), `false` retire. Un
 en-tête non cité TOMBE : c'est l'objet du relais, que `Origin`, `Referer`,
 `User-Agent` et `Sec-Fetch-*` du navigateur ne partent pas. Les listes globales
-(`config.defaults.json`) s'appliquent sous celles du backend, qui l'emportent clef par
+(`config.defaults.jsonc`) s'appliquent sous celles du backend, qui l'emportent clef par
 clef. Cette fusion est faite par le code, pas par le Merge Patch, d'où `false` :
 `null` n'agit que d'une couche à l'autre sur le même chemin, il ne retire pas une
 clef globale au niveau d'un backend. Forme en dictionnaire et non en tableau pour la
 même raison : un tableau se remplace en entier dans le Merge Patch, et ajouter un nom
-dans `config.json` obligerait à recopier toute la liste. Noms insensibles à la casse,
+dans `config.jsonc` obligerait à recopier toute la liste. Noms insensibles à la casse,
 et deux casses d'un même nom dans un dictionnaire font refuser le démarrage
 (`User-Agent` dans une couche, `user-agent` dans la suivante : le Merge Patch garde
 les deux, et l'une gagnerait en silence).

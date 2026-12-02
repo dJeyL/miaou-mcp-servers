@@ -15,11 +15,12 @@ RUN uv sync --frozen --no-dev
 # nécessaire (--with-dev-auth n'est pas utilisé ici).
 COPY servers ./servers
 # Chaîne de config : la base versionnée, puis la couche d'un fork et la config
-# locale s'ils existent — le `[n]` en fait des motifs, qu'un COPY tolère sans
-# correspondance tant qu'une source au moins existe. Noms explicites et non
-# `config*.json`, qui embarquerait aussi d'anciens `config-tokens.json`.
-COPY config.defaults.json config.site.jso[n] config.jso[n] ./
-# Copie du dist/ de MIAOU, servie sous /app/ si config.json porte
+# locale s'ils existent, en .jsonc ou .json — les crochets en font des motifs,
+# qu'un COPY tolère sans correspondance tant qu'une source au moins existe. Noms
+# explicites et non `config*.json`, qui embarquerait aussi d'anciens
+# `config-tokens.json`.
+COPY config.defaults.jsonc config.site.json[c] config.site.jso[n] config.json[c] config.jso[n] ./
+# Copie du dist/ de MIAOU, servie sous /app/ si config.jsonc porte
 # "miaou_dist": "miaou_dist". Le dossier est versionné vide (.gitkeep) : l'image
 # se construit sans copie préalable, et le proxy ne sert alors rien.
 COPY miaou_dist ./miaou_dist

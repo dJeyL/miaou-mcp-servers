@@ -6,7 +6,7 @@ de ses clients (entrante), et il en *obtient* auprès de serveurs tiers (sortant
 ## Auth OAuth entrante (lot AB-1)
 
 Le proxy sait exiger une autorisation OAuth 2.1 de ses clients. **Désactivée par
-défaut** : sans clé `auth` dans `config.json`, le comportement est celui d'avant le
+défaut** : sans clé `auth` dans `config.jsonc`, le comportement est celui d'avant le
 lot, à l'octet près — la boucle de développement locale (MIAOU ↔ proxy sans jeton) ne
 doit jamais se mettre à exiger une autorisation.
 
@@ -157,8 +157,8 @@ découverte, DCR, PKCE S256, échange de code, refresh). Ce qui est à nous est 
 **stockage**, parce qu'il touche au disque et aux secrets — `UpstreamTokenStorage`
 implémente le protocol `mcp.client.auth.TokenStorage`.
 
-Un fichier **distinct de `config.json`** (`state/tokens.json` par défaut, dossier
-gitignoré — cf. `docs/proxy.md`, « `state/` ») : `config.json` est ouvert et édité à la main, un refresh
+Un fichier **distinct de `config.jsonc`** (`state/tokens.json` par défaut, dossier
+gitignoré — cf. `docs/proxy.md`, « `state/` ») : `config.jsonc` est ouvert et édité à la main, un refresh
 token n'y a rien à faire. Un seul fichier pour tous les upstreams, une entrée par
 nom, relu à chaque écriture pour ne pas écraser l'entrée d'un voisin.
 

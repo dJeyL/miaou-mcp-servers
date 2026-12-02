@@ -37,7 +37,7 @@ def compute_proxy_env_overrides(
     Une valeur None → variable à supprimer/ne pas transmettre (--noproxy).
 
     --proxy et --noproxy sont absolus : ils priment sur tout http_proxy/https_proxy
-    déjà défini dans le `env` d'une entrée config.json (choix explicite : la CLI
+    déjà défini dans le `env` d'une entrée config.jsonc (choix explicite : la CLI
     est la garantie ultime de contrôle du proxy réseau vu par les upstreams).
     """
     if noproxy:
@@ -62,7 +62,7 @@ def apply_proxy_env_overrides_to_process(overrides: dict[str, str | None]) -> No
 def merge_proxy_env_overrides(
     env: dict[str, str] | None, overrides: dict[str, str | None] | None
 ) -> dict[str, str] | None:
-    """Fusionne les overrides proxy dans le `env` d'un upstream stdio (config.json
+    """Fusionne les overrides proxy dans le `env` d'un upstream stdio (config.jsonc
     prioritaire par défaut, mais CLI écrase toujours — cf. compute_proxy_env_overrides).
     Ignoré si overrides est None (ni --proxy ni --noproxy) : env repart inchangé,
     y compris None (StdioServerParameters distingue env=None de env={})."""

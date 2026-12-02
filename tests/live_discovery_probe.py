@@ -40,7 +40,7 @@ qui rend son import acceptable.
         --oidc https://sso.exemple/realms/r --issuer https://sso.exemple/realms/r
 
 `--authorization-endpoint` et `--issuer` sont les valeurs des clés de même nom
-du bloc `auth` de l'upstream dans `config.json` (`--issuer` seulement s'il y
+du bloc `auth` de l'upstream dans `config.jsonc` (`--issuer` seulement s'il y
 est déclaré). `--oidc` désigne le realm, ou directement son
 `openid-configuration` : c'est là qu'on lit l'`issuer` RÉEL de l'AS, à
 déclarer en config s'il diffère de celui que le proxy dérive. Sans `--oidc`,
@@ -362,10 +362,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--authorization-endpoint",
-        help="Valeur de auth.authorization_endpoint dans config.json",
+        help="Valeur de auth.authorization_endpoint dans config.jsonc",
     )
     parser.add_argument(
-        "--issuer", help="Valeur de auth.issuer dans config.json, si déclarée"
+        "--issuer", help="Valeur de auth.issuer dans config.jsonc, si déclarée"
     )
     parser.add_argument(
         "--oidc",

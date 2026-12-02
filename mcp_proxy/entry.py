@@ -26,6 +26,8 @@ from .configwatch import ConfigWatch, LaunchOptions, prepare_config
 from .lifecycle import Lifecycle, ProcessIdentity
 from .layers import (
     DEFAULT_CHAIN,
+    format_notes,
+    has_comments,
     load_layers,
     mask_secrets,
     migrate_local,
@@ -319,17 +321,19 @@ def main() -> None:
         help=(
             "Fichier de configuration ; répétable, les suivants patchant les "
             "précédents (JSON Merge Patch). Remplace la chaîne par défaut : "
-            f"{' → '.join(DEFAULT_CHAIN)}, chacun lu s'il existe."
+            f"{' → '.join(DEFAULT_CHAIN)}, chacun lu s'il existe (à défaut, "
+            "en .json ; --config lit le fichier nommé, tel quel)."
         ),
     )
     parser.add_argument(
         "--migrate-config",
         action="store_true",
         help=(
-            "Allège le dernier fichier de la chaîne (config.json par défaut) de "
+            "Allège le dernier fichier de la chaîne (config.jsonc par défaut) de "
             "ce que les précédents portent déjà, et de tous ses _comment, après "
             "l'avoir sauvegardé en <fichier>.bak. La config effective est "
-            "inchangée. Puis quitte."
+            "inchangée. Refusé sur un .jsonc commenté, dont les commentaires "
+            "seraient perdus. Puis quitte."
         ),
     )
     parser.add_argument(
@@ -357,7 +361,7 @@ def main() -> None:
         help=(
             "Force http_proxy/https_proxy/all_proxy (et variantes majuscules) vus par tous "
             "les serveurs MCP servis (inprocess et stdio), même si ces variables "
-            "sont déjà définies dans l'environnement ou dans config.json. "
+            "sont déjà définies dans l'environnement ou dans config.jsonc. "
             "'http://' est ajouté si absent."
         ),
     )
@@ -367,7 +371,7 @@ def main() -> None:
         help=(
             "Force l'absence de proxy pour tous les serveurs MCP servis (inprocess "
             "et stdio), même si http_proxy/https_proxy/all_proxy sont définis dans "
-            "l'environnement ou dans config.json. Incompatible avec --proxy."
+            "l'environnement ou dans config.jsonc. Incompatible avec --proxy."
         ),
     )
     parser.add_argument(
@@ -409,7 +413,7 @@ def main() -> None:
         metavar="FICHIER",
         help=(
             "Fichier des jetons OAuth des upstreams (défaut : state/tokens.json, "
-            "à côté de config.json). Distinct de la config à dessein."
+            "à côté de config.jsonc). Distinct de la config à dessein."
         ),
     )
     parser.add_argument(
@@ -477,6 +481,11 @@ def main() -> None:
 
     try:
         layer_paths, local_path = resolve_chain(args.config)
+        format_infos, format_warnings = ([], []) if args.config else format_notes(layer_paths)
+        # Avant --print-config et --migrate-config aussi : un fichier ignoré est
+        # ce qu'on y cherche. Sur stderr, la sortie reste du JSON.
+        for line in format_warnings:
+            _warn(line)
         if args.migrate_config:
             _migrate_and_exit(layer_paths, local_path, args.diff)
         loaded = load_layers(layer_paths, local_path, env=launch_env)
@@ -488,6 +497,8 @@ def main() -> None:
         sys.exit(1)
 
     _log(f"Config : {' + '.join(str(p) for p in layer_paths)}")
+    for line in format_infos:
+        _log(f"  {line}")
     for name, where in loaded.unset_vars:
         _log(f"  attention : ${{{name}}} non définie (clé {where}) — remplacée par \"\".")
     for where, key, layer in loaded.plain_over_volatile:
@@ -497,10 +508,13 @@ def main() -> None:
             f"valeur : le secret se saisit alors dans MIAOU, et n'est plus écrit nulle part."
         )
     if needs_slimming(layer_paths, local_path):
-        _log(
-            f"  {local_path} répète des valeurs des couches précédentes : "
-            f"`--migrate-config` l'allège (sauvegarde en {local_path.name}.bak)."
+        remedy = (
+            "`--migrate-config --diff` montre lesquelles (à retirer à la main, ses "
+            "commentaires seraient perdus)."
+            if has_comments(local_path)
+            else f"`--migrate-config` l'allège (sauvegarde en {local_path.name}.bak)."
         )
+        _log(f"  {local_path} répète des valeurs des couches précédentes : {remedy}")
 
     # La même fonction valide une config modifiée avant un redémarrage
     # (`configwatch`) : chaque refus de démarrer ici y est un refus de

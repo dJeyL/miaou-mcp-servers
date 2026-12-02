@@ -6,8 +6,8 @@ in-process (import Python direct, pas de subprocess) ou stdio (subprocess extern
 Tous les outils upstream sont exposés préfixés du nom de serveur suivi de "__" :
     bench__echo, bench__get_image, weather__get_weather, …
 
-Configuration : config.defaults.json (versionné), puis config.site.json et
-config.json s'ils existent, chacun patchant le précédent — cf. layers.py.
+Configuration : config.defaults.jsonc (versionné), puis config.site.jsonc et
+config.jsonc s'ils existent, chacun patchant le précédent — cf. layers.py.
 
 Lancement :
     uv run -m mcp_proxy                            # lit la chaîne de config, port dedans

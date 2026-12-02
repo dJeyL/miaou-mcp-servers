@@ -25,7 +25,7 @@ aucun autre. La réponse revient morceau par morceau, flux SSE compris.
 réponse), une chaîne pose une valeur fixe, `false` retire l'en-tête. Un
 en-tête que la config ne cite pas TOMBE : c'est tout l'objet du relais, que
 `Origin`, `Referer`, `User-Agent` ou `Sec-Fetch-*` du navigateur ne partent
-pas. Les dictionnaires globaux (listes blanches de `config.defaults.json`)
+pas. Les dictionnaires globaux (listes blanches de `config.defaults.jsonc`)
 s'appliquent sous ceux du backend, qui l'emportent clef par clef. `false`
 existe pour cela : `null` n'agit que d'une couche de config à l'autre, sur le
 même chemin, et ne retire donc pas une clef globale au niveau d'un backend.

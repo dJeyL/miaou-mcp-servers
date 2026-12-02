@@ -20,7 +20,7 @@ de MIAOU : connexion, invocation d'outils, rendu des résultats non-text.
 **MIAOU ouvre désormais tous ces formats lui-même** — archives zip, PDF, classeurs
 Excel, documents Word et présentations PowerPoint — sans aucun serveur. Ce serveur
 n'est donc plus la voie normale d'ouverture d'un document, et il est **désactivé
-par défaut** dans `config.defaults.json` depuis ce constat.
+par défaut** dans `config.defaults.jsonc` depuis ce constat.
 
 Il n'est pas retiré pour autant, et ce n'est pas du conservatisme : l'ouverture
 native de MIAOU télécharge ses moteurs (pdf.js, mammoth, SheetJS, fflate) depuis
@@ -84,9 +84,12 @@ en 43 et le superviseur le relance, `uv run` compris. Les sessions MCP en cours 
 Windows, faute de `SIGUSR1`, le proxy tourne sans ce redémarrage (le redémarrage demandé
 depuis MIAOU sous `supervise.sh`, lui, ne dépend d'aucun signal).
 
-La config se lit en couches : `config.defaults.json` (versionné, la base, à ne pas
-éditer), puis `config.site.json` et `config.json` s'ils existent, chacun ne portant que
-ce qu'il change. Un `config.json` minimal pour donner une clef Brave à la recherche :
+La config se lit en couches : `config.defaults.jsonc` (versionné, la base, à ne pas
+éditer), puis `config.site.jsonc` et `config.jsonc` s'ils existent, chacun ne portant que
+ce qu'il change. Ce sont des JSONC : du JSON qui admet les commentaires `//` et `/* */`
+et la virgule finale. Chacun peut aussi s'écrire en `.json`, strict ; si les deux
+existent, le `.jsonc` est lu et le `.json` ignoré, avec un avertissement au démarrage.
+`--config` lit le fichier nommé, tel quel. Un `config.jsonc` minimal pour donner une clef Brave à la recherche :
 
 ```json
 { "mcpServers": { "web": { "config": { "search": { "brave": { "api_key": "<clef>" } } } } } }
@@ -94,7 +97,7 @@ ce qu'il change. Un `config.json` minimal pour donner une clef Brave à la reche
 
 Les objets fusionnent clé par clé, `null` retire une clé, tout le reste remplace —
 tableaux compris (JSON Merge Patch, RFC 7386). Une valeur peut citer l'environnement :
-`"${BRAVE_API_KEY}"`, `"${VAR:-défaut}"`, `$$` pour un `$` littéral. `config.site.json`
+`"${BRAVE_API_KEY}"`, `"${VAR:-défaut}"`, `$$` pour un `$` littéral. `config.site.jsonc`
 n'existe pas dans ce dépôt : c'est la couche d'un fork, pour les valeurs communes d'une
 organisation — absente en amont, elle ne crée jamais de conflit de merge.
 
@@ -103,14 +106,15 @@ uv run mcp_proxy --print-config     # config effective, secrets masqués
 uv run mcp_proxy --migrate-config   # allège un config.json copié de l'ancien config.sample.json
 ```
 
-`--migrate-config` retire de `config.json` ce que les couches précédentes portent déjà,
-et tous ses `_comment`, après l'avoir sauvegardé en `config.json.bak` ; la config
-effective ne change pas. Il liste ce que la base apporte et que `config.json` n'avait
+`--migrate-config` retire de `config.jsonc` ce que les couches précédentes portent déjà,
+et tous ses `_comment`, après l'avoir sauvegardé en `config.jsonc.bak` ; la config
+effective ne change pas. Un `.jsonc` commenté est refusé (la réécriture perdrait les
+commentaires) : l'alléger à la main d'après `--migrate-config --diff`. Il liste ce que la base apporte et que `config.jsonc` n'avait
 pas — un serveur retiré de l'ancienne copie y revient actif, à neutraliser par
-`"disabled": true`. Le proxy le propose au démarrage tant que `config.json` répète la
+`"disabled": true`. Le proxy le propose au démarrage tant que `config.jsonc` répète la
 base, sans jamais réécrire le fichier de lui-même.
 
-`config.defaults.json` active bench, weather et web par défaut en inprocess. La
+`config.defaults.jsonc` active bench, weather et web par défaut en inprocess. La
 recherche de web (`search`, `image_search`) essaie Brave, Ollama puis DuckDuckGo
 dans l'ordre de `config.search.order` ; un moteur à clef sans clef
 (`config.search.brave.api_key` / `BRAVE_API_KEY`, `config.search.ollama.api_key` /
@@ -119,7 +123,7 @@ ne cite que des moteurs non configurés, web refuse de démarrer et le proxy l'�
 en servant les autres serveurs. docs est désactivé, parce qu'il est devenu obsolète
 (voir plus bas) : retirer `disabled` suffit à le réveiller. Les anciens serveurs
 `mcp_ddg` et `mcp_brave` ont été supprimés (remplacés par cette recherche) : un
-`config.json` qui patchait encore leurs entrées `duckduckgo`/`brave` fait refuser le
+`config.jsonc` qui patchait encore leurs entrées `duckduckgo`/`brave` fait refuser le
 démarrage avec un message qui dit quoi retirer.
 
 ## Configuration MIAOU
@@ -152,7 +156,7 @@ Le proxy accepte en plus :
 ```
 --config FICHIER            Fichier de configuration ; répétable, les suivants patchant
                              les précédents. Remplace la chaîne par défaut :
-                             config.defaults.json → config.site.json → config.json,
+                             config.defaults.jsonc → config.site.jsonc → config.jsonc,
                              chacun lu s'il existe
 --print-config              Affiche la config effective (secrets masqués), puis quitte
 --migrate-config            Allège le dernier fichier de la chaîne de ce que les
@@ -160,13 +164,13 @@ Le proxy accepte en plus :
 --diff                      Avec --migrate-config : le diff de l'allègement, sans écrire
 --proxy [http://]host:port  Force http_proxy/https_proxy/all_proxy (+ majuscules) vus
                              par tous les serveurs servis, même si déjà définis dans
-                             l'environnement ou config.json ("http://" ajouté si absent)
+                             l'environnement ou config.jsonc ("http://" ajouté si absent)
 --noproxy                   Force l'absence de proxy pour tous les serveurs servis,
                              même si http_proxy/https_proxy/all_proxy sont définis ailleurs
                              (incompatible avec --proxy)
 --auth                      Force l'activation de l'auth OAuth entrante (exige la
-                             clé "auth" dans config.json)
---no-auth                   Force sa désactivation, même si config.json porte une
+                             clé "auth" dans config.jsonc)
+--no-auth                   Force sa désactivation, même si config.jsonc porte une
                              clé "auth" (incompatible avec --auth)
 --with-dev-auth [PORT]      Lance aussi le serveur d'autorisation de développement
                              dans ce process (défaut 8787) et pointe l'auth dessus
@@ -179,7 +183,7 @@ Le proxy accepte en plus :
 
 `uv run mcp_proxy --help` fait foi.
 
-## Configuration du proxy (`config.json`)
+## Configuration du proxy (`config.jsonc`)
 
 ```json
 {
@@ -220,7 +224,7 @@ impose `initialize` d'emblée (défaut : `"auto"`). Les skills d'un tel serveur 
 relayées s'il négocie 2026-07-28 et déclare l'extension Skills ; `"legacy"` les coupe.
 Un bloc `auth` sur une entrée `http` → le proxy devient **client OAuth** de ce
 serveur et détient les jetons à la place de MIAOU (parcours à dérouler une fois,
-via `/authorize/<nom>` ; jetons dans un fichier séparé, jamais dans `config.json`).
+via `/authorize/<nom>` ; jetons dans un fichier séparé, jamais dans `config.jsonc`).
 Tant qu'un tel serveur n'est pas autorisé, ses outils restent **listés** et
 refusent à l'appel en indiquant le lien d'autorisation ; l'outil `status` fait le
 point sur tous les serveurs agrégés.
@@ -290,13 +294,13 @@ a besoin — clefs d'API, `MIAOU_*_WORKDIR` — doit être posé explicitement d
 Le proxy peut servir MIAOU lui-même, à `http://127.0.0.1:8765/app/` (`/` y redirige) :
 c'est ce qui permet de l'installer comme une application, ce qu'un fichier ouvert en
 `file://` ne permet pas. La clé désigne le **dossier** `dist/` d'un clone de MIAOU,
-relatif au fichier `config.json` :
+relatif au fichier `config.jsonc` :
 
 ```json
 { "port": 8765, "miaou_dist": "../miaou/dist", "mcpServers": { … } }
 ```
 
-Seul ce dossier est servi (un dossier qui contient `config.json` ou `.git` est refusé),
+Seul ce dossier est servi (un dossier qui contient `config.json`, `config.jsonc` ou `.git` est refusé),
 `/app/` reste public même avec le bloc `auth`, et chaque chargement revalide le fichier :
 un `git pull` de MIAOU est vu au rechargement suivant. Un dossier introuvable est signalé
 au démarrage sans l'empêcher. Attention, l'adresse compte : `file://`,
@@ -306,7 +310,7 @@ fait passer de l'une à l'autre).
 
 Image Docker : copier le `dist/` de MIAOU dans le dossier `miaou_dist/` du dépôt
 (versionné vide) avant `docker compose build`, et poser `"miaou_dist": "miaou_dist"` dans
-`config.json`. Sans copie, l'image se construit quand même. Détail : `docs/proxy.md`.
+`config.jsonc`. Sans copie, l'image se construit quand même. Détail : `docs/proxy.md`.
 
 ### Relayer une API de LLM (clé `llm`)
 
@@ -328,7 +332,7 @@ OpenAI-compatibles : chaque backend de `llm.backends` se sert sous
 Seuls les en-têtes que la config cite passent, dans les deux sens : `true` recopie
 la valeur reçue (la clef saisie dans MIAOU, pour `Authorization`), une chaîne pose
 une valeur fixe, `false` retire. Les listes de base (`Content-Type`, `Accept`, en-têtes
-de quota en réponse) sont dans `config.defaults.json`, et un exemple `openrouter` y
+de quota en réponse) sont dans `config.defaults.jsonc`, et un exemple `openrouter` y
 est prêt, désactivé. `"disabled": true` neutralise un backend sans le retirer.
 
 Le relais ne répond qu'à MIAOU **servi par ce proxy** sous `/app/` (clé
@@ -353,7 +357,7 @@ scripts/supervise.sh uv run mcp_proxy --port 8765   # ou la commande de son choi
 ```
 
 Un fichier suivi modifié localement bloque la mise à jour (les fichiers non suivis et
-`config.json` ne gênent pas). Une mise à jour qui ne change que `miaou_dist` ne redémarre
+`config.jsonc` ne gênent pas). Une mise à jour qui ne change que `miaou_dist` ne redémarre
 pas le proxy. Détail : `docs/proxy.md`.
 
 Sous `supervise.sh`, MIAOU sait aussi redémarrer le proxy sans mise à jour, et le
@@ -363,7 +367,7 @@ une config invalide refuse le redémarrage au lieu de laisser un proxy arrêté)
 
 ### Mot de passe saisi dans MIAOU (secret volatil)
 
-Plutôt que d'écrire un mot de passe dans `config.json`, le bloc `config` d'un serveur
+Plutôt que d'écrire un mot de passe dans `config.jsonc`, le bloc `config` d'un serveur
 `inprocess` peut le remplacer par un marqueur, `{"volatile": "<clef>"}` :
 
 ```json
@@ -379,8 +383,8 @@ clé `miaou_dist`) : le proxy la tient **en mémoire seulement**, la substitue a
 construit le serveur, qui la teste auprès de son service. Un mot de passe faux est refusé,
 et jamais retesté. D'ici là, le serveur est listé avec ses outils, qui refusent tout appel.
 Le proxy oublie la valeur à chaque redémarrage : c'est au client de la renvoyer. Pour
-l'essayer : l'entrée `secret_demo` de `config.defaults.json` (serveur `mcp_secret_demo`,
-qui attend `miaou`), à réactiver dans `config.json` par
+l'essayer : l'entrée `secret_demo` de `config.defaults.jsonc` (serveur `mcp_secret_demo`,
+qui attend `miaou`), à réactiver dans `config.jsonc` par
 `"mcpServers": {"secret_demo": {"disabled": false}}`. Détail : `docs/proxy.md` ;
 contrat avec le client : `docs/miaou-contract.md` ; serveur qui s'en sert :
 `docs/servers.md`.
@@ -425,7 +429,7 @@ uv run dev_auth_server.py                  # port 8787, écran de consentement
 uv run dev_auth_server.py --auto-approve   # sans écran, pour les tests automatisés
 ```
 
-Puis, dans `config.json` du proxy : `"auth": {"issuer_url": "http://127.0.0.1:8787"}`.
+Puis, dans `config.jsonc` du proxy : `"auth": {"issuer_url": "http://127.0.0.1:8787"}`.
 
 Pour éviter deux terminaux, le proxy sait le lancer lui-même — il tourne alors dans
 le même process, sur son propre port, et la clé `auth` devient inutile :
@@ -494,7 +498,7 @@ Nuance qui évite une surprise : fournir des identifiants ne supprime pas
 l'enregistrement dynamique éventuellement déjà mémorisé. Si l'override disparaît de
 la config, le proxy retombe dessus plutôt que d'en refaire un.
 
-**Les jetons ne vivent pas dans `config.json`** mais dans un fichier distinct,
+**Les jetons ne vivent pas dans `config.jsonc`** mais dans un fichier distinct,
 `state/tokens.json` à côté d'elle, réglable par `--tokens-file`. La config reste
 donc partageable, et les jetons survivent aux redémarrages — l'autorisation n'est à
 accorder qu'une fois.
@@ -644,7 +648,7 @@ miaou-mcp-servers/
 │   ├── live_call.py      # appel manuel d'un outil sur un serveur lancé (non collecté)
 │   ├── live_auth_probe.py      # ce qu'un upstream répond sans jeton (non collecté)
 │   └── live_discovery_probe.py # ce que la découverte OAuth du SDK conclurait (non collecté)
-├── config.defaults.json  # couche de base de la config (config.site.json, config.json par-dessus)
+├── config.defaults.jsonc # couche de base de la config (config.site.jsonc, config.jsonc par-dessus)
 ├── requirements.txt
 ├── pyproject.toml        # métadonnées + config pytest (asyncio_mode=auto) + groupe dev
 ├── uv.lock               # lock uv, versionné
@@ -666,7 +670,7 @@ Le relais LLM et les secrets volatils sont les deux surfaces gardées par l'orig
 elles ne répondent qu'à MIAOU servi par le proxy lui-même, sur loopback.
 
 Le proxy sait exiger une **autorisation OAuth 2.1** de ses clients (clé `auth` de
-`config.json`, désactivée par défaut) : sans jeton valide, il répond 401 en indiquant
+`config.jsonc`, désactivée par défaut) : sans jeton valide, il répond 401 en indiquant
 où s'authentifier, comme l'attend un client MCP conforme. Il vérifie les jetons, il
 n'en émet jamais — c'est le rôle d'un serveur d'autorisation distinct.
 

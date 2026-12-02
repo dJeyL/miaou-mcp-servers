@@ -113,7 +113,7 @@ def test_missing_directory_is_not_an_error(tmp_path):
     assert resolved == (tmp_path / "nope").resolve()
 
 
-@pytest.mark.parametrize("entry", ["config.json", ".git"])
+@pytest.mark.parametrize("entry", ["config.json", "config.jsonc", ".git"])
 def test_directory_holding_a_config_or_a_repo_is_refused(tmp_path, entry):
     """La racine du dépôt MIAOU au lieu de son dist/ : la servir exposerait sa
     config au réseau. Refus de démarrer, l'erreur nomme ce qu'elle a trouvé."""
