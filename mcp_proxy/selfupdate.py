@@ -270,11 +270,18 @@ def run_git(
         except subprocess.TimeoutExpired:
             # Un descendant hors du groupe tient encore le tube : on l'y
             # laisse plutôt que d'attendre sans fin.
-            for pipe in (proc.stdout, proc.stderr):
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
+            #
+            # Sous Windows, PAS de fermeture : `communicate` y lit par des
+            # threads en lecture synchrone, et fermer le tube attend la fin de
+            # leur lecture, donc la mort du descendant (mesuré le 2026-12-11,
+            # `taskkill` refusé : 11 s de blocage sur `close`, 60 s en test).
+            # Les deux threads et leurs descripteurs restent jusqu'à sa sortie.
+            if not _WINDOWS:
+                for pipe in (proc.stdout, proc.stderr):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
             # git lui-même est mort : le récolter, sans quoi il reste zombie.
             try:
                 proc.wait(timeout=_REAP_TIMEOUT_S)

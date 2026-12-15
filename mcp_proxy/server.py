@@ -17,6 +17,7 @@ from typing import Any
 import anyio
 import mcp.types as types
 from mcp.server import Server
+from mcp.server.request_state import RequestStateBoundary, RequestStateSecurity
 from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_REQUEST
 
@@ -28,9 +29,17 @@ from .contract import (
     AuthorizationRequired,
     authorize_path,
 )
-from .logging import _log
+from .local_ext import guard_local_client, is_local_upstream
+from .pairing import closed_check
+from .logging import _error, _log
 from .skills import READ_SKILL_TOOL_NAME, call_read_skill, read_skill_tool
-from .upstream import HttpUpstream, InProcessUpstream, Upstream, _unwrap_exception_group
+from .upstream import (
+    HttpUpstream,
+    InProcessUpstream,
+    ToolCrashed,
+    Upstream,
+    _unwrap_exception_group,
+)
 
 
 UNAUTHORIZED_UPSTREAMS_META_KEY = "miaou/unauthorized_upstreams"
@@ -687,14 +696,60 @@ class InFlight:
         self.count -= 1
 
 
+def lift_question_meta(result: Any) -> Any:
+    """Remonte le `_meta` de chaque question d'un `InputRequiredResult` dans
+    celui du résultat (B1, lot AY) : `{espace: {"questions": {clé: valeur}}}`.
+
+    Le schéma 2026-07-28 de la question embarquée n'a pas de `_meta`, et le
+    SDK le retire à la sérialisation ; dans le processus, l'objet rendu par
+    un upstream inprocess le porte encore. Générique : le proxy ne sait rien
+    de ce que l'upstream y range (la carte d'approbation de `local`). Les
+    questions elles-mêmes ne sont pas touchées : leur empreinte, déjà
+    inscrite dans le `requestState`, reste celle de l'upstream.
+
+    Revalidé plutôt que `model_copy(update=…)`, qui laisse le champ hors de
+    `model_fields_set` et le perd à une sérialisation `exclude_unset`."""
+    if not isinstance(result, types.InputRequiredResult) or not result.input_requests:
+        return result
+    lifted: dict[str, Any] = {}
+    for key, request in result.input_requests.items():
+        meta = getattr(getattr(request, "params", None), "meta", None)
+        if meta is None:
+            continue
+        if hasattr(meta, "model_dump"):
+            meta = meta.model_dump(mode="json", by_alias=True, exclude_none=True)
+        for namespace, value in dict(meta).items():
+            if namespace.startswith("io.modelcontextprotocol/"):
+                continue  # clés réservées du protocole : pas une donnée d'upstream
+            lifted.setdefault(namespace, {"questions": {}})["questions"][key] = value
+    if not lifted:
+        return result
+    wire = result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    merged = dict(wire.get("_meta") or {})
+    for namespace, value in lifted.items():
+        current = merged.get(namespace)
+        merged[namespace] = {**current, **value} if isinstance(current, dict) else value
+    wire["_meta"] = merged
+    return type(result).model_validate(wire)
+
+
 def build_proxy_server(
     upstreams: dict[str, Upstream],
     tool_map: dict[str, tuple[str, str]],
     authorizers: dict[str, Any] | None = None,
     catalog: Any = None,
     in_flight: InFlight | None = None,
+    port: int | None = None,
+    pairing: Any = None,
 ) -> Server:
     """Construit le Server MCP avec les handlers list_tools / call_tool.
+
+    `port` : port d'écoute, pour la garde des outils `local` (B3, lot AY) ;
+    inconnu, `Host` est jugé sur son nom seul.
+
+    `pairing` : l'appairage de MIAOU (`pairing.Pairing`, relecture A1), exigé
+    par les outils `local`. None = aucun appel `local` reçu par HTTP n'est
+    servi (`pairing.closed_check`) : un oubli de câblage ne rouvre rien.
 
     `authorizers`/`catalog` (lot AB-2.5) : non fournis → comportement d'avant le
     lot, à l'octet près. Fournis, ils ouvrent le troisième état d'upstream
@@ -808,12 +863,17 @@ def build_proxy_server(
 
     async def handle_call_tool(
         ctx: Any, params: types.CallToolRequestParams
-    ) -> types.CallToolResult:
+    ) -> types.CallToolResult | types.InputRequiredResult:
         # `status` et `read_skill` compris : tout appel en cours en est un.
+        # Entre deux rounds d'une élicitation (`InputRequiredResult` rendu,
+        # rejeu à venir), rien n'est en vol : un redémarrage n'attend pas
+        # l'humain, et la question est reposée au rejeu (state invalide).
         with in_flight:
-            return await route_call_tool(params)
+            return await route_call_tool(ctx, params)
 
-    async def route_call_tool(params: types.CallToolRequestParams) -> types.CallToolResult:
+    async def route_call_tool(
+        ctx: Any, params: types.CallToolRequestParams
+    ) -> types.CallToolResult | types.InputRequiredResult:
         """Route l'appel et rend ce que le CLIENT doit voir de son issue.
 
         Le `Server` bas niveau du SDK 2.x n'enveloppe plus rien : une exception
@@ -850,6 +910,13 @@ def build_proxy_server(
             upstream_name, orig_name = resolved
 
         upstream = upstreams[upstream_name]
+        if is_local_upstream(upstream):
+            # B3 (lot AY) : CORS `*` laisserait toute page web lire et écrire
+            # dans les racines ; refus en erreur JSON-RPC, adressé au client.
+            guard_local_client(ctx, port)
+            # Appairage (relecture A1) : le mode, les accords et les réponses
+            # aux questions viennent du client ; seul MIAOU appairé en est un.
+            (pairing.check if pairing is not None else closed_check)(ctx)
         if not upstream_is_live(upstream, authorizers.get(upstream_name)):
             if _secret_pending(upstream):
                 raise UpstreamSecretRequired(upstream_name)
@@ -865,7 +932,14 @@ def build_proxy_server(
         bound = bound if isinstance(bound, (int, float)) and not isinstance(bound, bool) else None
         try:
             with anyio.move_on_after(bound) as scope:
-                result = await upstream.call_tool(orig_name, arguments)
+                if isinstance(upstream, InProcessUpstream):
+                    # Relais MRTR (lot AY-2) : inprocess seulement ; un outil
+                    # stdio/http qui élicite reste en échec (sonde S1g).
+                    result = lift_question_meta(
+                        await upstream.call_tool(orig_name, arguments, (ctx, params))
+                    )
+                else:
+                    result = await upstream.call_tool(orig_name, arguments)
             if scope.cancelled_caught:
                 # L'appel est abandonné (et le compte InFlight libéré par la
                 # sortie du `with` de l'appelant) : sans borne, un upstream
@@ -876,6 +950,19 @@ def build_proxy_server(
                     f"son entrée de config)."
                 )
             return result
+        except ToolCrashed as e:
+            # Plantage d'un outil inprocess : la cause (trace complète, masquée
+            # si l'upstream détient un secret volatil) au journal, et au modèle
+            # un texte générique — une exception peut citer un chemin, une
+            # config, un secret. Un refus VOLONTAIRE (`ToolError`) ne passe pas
+            # ici : son texte est adressé au modèle, et traverse plus bas.
+            _error(
+                f"Outil '{name}' (serveur '{upstream_name}') : exception imprévue, "
+                f"rendue au modèle sans sa cause.\n{e.report.rstrip()}"
+            )
+            return _error_result(
+                f"Erreur interne de l'outil '{name}' : sa cause est au journal du proxy."
+            )
         except MCPError as e:
             # Erreur protocolaire voulue par l'outil (REF_UNKNOWN) : elle
             # traverse, `data` intact. Seulement d'un upstream inprocess — celle
@@ -904,5 +991,15 @@ def build_proxy_server(
         "miaou-proxy",
         on_list_tools=handle_list_tools,
         on_call_tool=handle_call_tool,
+    )
+    # Scellement du `requestState` d'un outil inprocess qui élicite (lot AY-2,
+    # sonde S1f). `MCPServer` pose ce middleware lui-même, mais celui de
+    # l'upstream est court-circuité par l'appel direct de `call_tool` : sans
+    # lui, le state sort en JSON clair, et un client y inscrit une acceptation
+    # pour d'autres arguments. Il lie aussi le state au nom PRÉFIXÉ et aux
+    # arguments reçus par le proxy. Clé éphémère : un redémarrage invalide les
+    # questions en attente (-32602 au rejeu, le client la repose).
+    server.middleware.append(
+        RequestStateBoundary(RequestStateSecurity.ephemeral(), default_audience=server.name)
     )
     return server

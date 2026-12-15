@@ -13,7 +13,9 @@ d'origine** (décision AV-g, comme AT) : MIAOU ouvert en `file://` doit pouvoir
 s'en servir. Limite assumée : toute page ouverte dans le navigateur peut
 demander un redémarrage (CORS `*`) ; pas de fuite, mais des coupures et des
 secrets volatils à renvoyer. Le bloc `auth`, quand il est posé, est la
-barrière.
+barrière. Exception (relecture A1) : quand un serveur `local` est servi,
+`restart` exige la clef d'appairage de MIAOU (`pairing.py`), comme les outils
+`local` — une commande `bash` en serait sinon un client.
 
 `status` relit la config à chaque appel (`ConfigWatch.check`) : vérifier,
 c'est relire, sans sonde ni cadence côté proxy.
@@ -116,6 +118,9 @@ class Lifecycle:
         self.restartable = restartable
         self.exit_code = exit_code
         self.applying = applying
+        # Garde de `restart` posée par le lifespan quand un serveur `local`
+        # est servi (appairage, relecture A1) : `(ctx) -> None`, lève.
+        self.guard: Callable[[Any], None] | None = None
         self._lock = asyncio.Lock()
 
     async def snapshot(self) -> dict[str, Any]:
@@ -142,6 +147,10 @@ class Lifecycle:
         return RestartResult(restarting=True, instance=self.identity.instance)
 
     async def handle_restart(self, ctx: Any, params: RestartParams | None) -> RestartResult:
+        if self.guard is not None:
+            # Un serveur `local` est servi : clef d'appairage exigée
+            # (relecture A1), avant tout autre refus.
+            self.guard(ctx)
         force = bool(params and params.force)
         # Sérialisé : un second `restart` (autre onglet) attend le premier,
         # puis le trouve accepté.

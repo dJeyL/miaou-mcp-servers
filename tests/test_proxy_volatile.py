@@ -642,6 +642,34 @@ async def test_escaped_value_never_leaks_through_a_failing_build(tmp_path, capsy
             assert form not in text
 
 
+
+async def test_crash_of_a_volatile_upstream_tool_is_logged_masked(tmp_path, capsys, monkeypatch):
+    """Q7 : la trace d'un plantage d'outil part au journal, masquée par la valeur
+    que détient l'instance qui a planté, sous toutes ses formes."""
+    monkeypatch.setattr(fixture, "EXPECTED", TRICKY)
+    proxy = _Proxy(tmp_path, {"api": _api(crash=True)})
+    async with _run_lifespan(proxy.app):
+        await proxy.rpc(vs.SUBMIT_METHOD, {"key": KEY, "value": TRICKY})
+        capsys.readouterr()
+        result = await call_tool(proxy.server, "api__crash", {})
+    assert result.is_error is True
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last):" in err
+    assert "RuntimeError: connexion impossible avec" in err and "***" in err
+    for text in (result.content[0].text, err):
+        for form in _all_forms(TRICKY):
+            assert form not in text
+
+
+async def test_forget_drops_the_value_kept_for_masking(tmp_path):
+    proxy = _Proxy(tmp_path, {"api": _api()})
+    async with _run_lifespan(proxy.app):
+        await proxy.rpc(vs.SUBMIT_METHOD, {"key": KEY, "value": fixture.EXPECTED})
+        upstream = proxy.upstreams["api"]
+        assert upstream._secret == fixture.EXPECTED
+        await proxy.rpc(vs.FORGET_METHOD, {"key": KEY})
+        assert upstream._secret is None
+
 @pytest.mark.parametrize("cite", ["cite", "cite_instructions"])
 async def test_escaped_value_cited_by_the_server_stays_out_of_the_cache_file(tmp_path, monkeypatch, cite):
     monkeypatch.setattr(fixture, "EXPECTED", TRICKY)

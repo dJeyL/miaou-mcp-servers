@@ -315,8 +315,11 @@ déclaration ensemble), **ère 2026-07-28 seulement** :
 qui ne la déclare pas comme un proxy antérieur à l'extension : ni état de config, ni
 redémarrage proposé. Deux méthodes JSON-RPC hors
 outils, absentes de `tools/list`. **Aucune garde d'origine** : MIAOU en `file://` s'en
-sert comme MIAOU servi sous `/app/` ; le bloc `auth`, quand il est posé, est la seule
-barrière (limite : toute page ouverte dans le navigateur peut demander un redémarrage).
+sert comme MIAOU servi sous `/app/`. Hors `auth` (bloc posé), une seule barrière, et sur
+`restart` seulement : quand un serveur `local` est servi, la clef d'appairage
+(`Miaou-Local-Key`, « Appairage » ci-dessous), exigée avant tout autre refus — une
+commande `bash` redémarrerait sinon le proxy. Sans `local` servi, toute page ouverte dans
+le navigateur peut demander un redémarrage (limite acceptée).
 Mise en œuvre : `mcp_proxy/lifecycle.py` (extension) et `configwatch.py` (config).
 
 **`miaou/lifecycle/status`** `{}` → `{ status: {…} }`. Relit la config à chaque appel
@@ -373,6 +376,7 @@ Refus, **dans cet ordre**, en erreur JSON-RPC `-32600`, code applicatif dans
 
 | `data.code` | Cas | `data` en plus |
 |---|---|---|
+| `LOCAL_PAIRING_REQUIRED` | un serveur `local` est servi et la requête ne porte pas de clef d'appairage connue | — |
 | `RESTART_NOT_SUPERVISED` | `restartable` faux | — |
 | `RESTART_UPDATE_IN_PROGRESS` | une mise à jour (`miaou/update/apply`) est en cours d'application | — |
 | `RESTART_CONFIG_INVALID` | la config relue à l'instant est `invalid` (`bind` d'essai refait) | `detail` : la cause, aussi dans le message |
@@ -383,6 +387,215 @@ dont l'appel ne finira jamais, est souvent ce que le redémarrage doit guérir).
 afficher dans la confirmation est `data.count` du refus, jamais un compte local.
 Réciproquement, une fois une sortie demandée, `miaou/update/apply` est refusé en
 `UPDATE_RESTARTING`.
+
+## Serveurs `local` (extension `miaou/local`, lot AY)
+
+Ce que MIAOU doit savoir des serveurs `local` (`docs/servers.md`, `mcp_local`) pour
+afficher leur carte. Extension du **proxy** (décision P4 d'AY-1 : le proxy ne relaie
+aucune extension d'upstream hors Skills) : chaque serveur `local` inprocess expose une
+fonction Python, `miaou_local_status`, que le proxy appelle sans passer par MCP.
+**Déclarée seulement si un serveur `local` a démarré** (entrée activée, config valide) ;
+**ère 2026-07-28 seulement** : `extensions["miaou/local"] = {}` dans `server/discover`.
+Deux méthodes JSON-RPC hors outils, absentes de `tools/list` : `miaou/local/status`
+(sans paramètre ni écriture) et `miaou/local/restore` (AY-2, sous garde d'origine
+stricte, ci-dessous). Mise en œuvre : `mcp_proxy/local_ext.py`.
+
+**Garde des outils `local__*` et de `miaou/local/status`** (B3 du lot AY) : CORS `*`
+laisserait toute page web lire et écrire dans les racines. Passent seulement un pair TCP
+loopback, avec `Host` `127.0.0.1`/`localhost` au port du proxy, ET soit `Origin` de même
+origine (MIAOU servi sous `/app/`), soit pas d'`Origin` du tout (programme de la
+machine : Claude Code, `tests/live_call.py`, qui a déjà les droits de l'utilisateur). Un
+navigateur pose toujours `Origin` sur un POST : **MIAOU ouvert en `file://`
+(`Origin: null`) n'a plus accès à `local`**, ni aucune autre page. Refus en erreur
+JSON-RPC, `error.data.code = "LOCAL_ORIGIN_REFUSED"`, message qui renvoie à `/app/`.
+Non couvert, accepté : `tools/list` et les `instructions`, servis à toute origine, citent
+les chemins des racines. Proxy en conteneur : le pair est l'IP du bridge, `local` y est
+refusé (il ne verrait d'ailleurs que le disque du conteneur). **Jamais derrière un reverse
+proxy de la même machine** (relecture S5-1) : nginx par défaut (`proxy_pass
+http://127.0.0.1:8765`) réécrit `Host` en loopback sans `X-Forwarded-For`, et un client
+du réseau passerait alors cette garde comme un programme local ; seule la clef
+d'appairage (`Miaou-Local-Key`, ci-dessous) l'arrête encore. Un proxy qui sert `local`
+s'ouvre directement, en loopback.
+
+**Appairage** (relecture croisée d'AY, A1) : **`local` ne sert que MIAOU, appairé.** En
+plus de B3, les outils `local__*` (rounds MRTR compris), `miaou/local/status`,
+`miaou/local/restore`, et `miaou/lifecycle/restart` quand un `local` est servi, exigent
+l'en-tête **`Miaou-Local-Key: <clef>`** ; sans clef connue : `error.data.code =
+"LOCAL_PAIRING_REQUIRED"` (message qui renvoie au code du terminal). Un programme de la
+machine sans clef (Claude Code, `live_call.py` nu) est refusé : une commande `bash` à
+réseau ouvert en était un, qui s'envoyait ses propres appels au mode de son choix.
+Parcours : au démarrage, le proxy journalise un code (`ABCDE-FGHJK`, alphabet sans
+0/O/1/I/L/U) ; MIAOU, sur `LOCAL_PAIRING_REQUIRED`, demande ce code à l'utilisateur et
+appelle **`miaou/local/pair`** `{code}` → `{key}` (garde B3, sans clef) ; code faux :
+`LOCAL_PAIRING_CODE_REFUSED` (1 s par essai). La clef est durable (le proxy en garde
+l'empreinte sous `state/`, un redémarrage ne désappaire pas) ; MIAOU la garde avec la
+carte du serveur et la pose sur CHAQUE requête vers ce serveur. Un code servi est
+remplacé (un autre navigateur s'appaire avec le suivant). Sous Windows, une requête
+venue d'un processus d'une commande en cours est refusée avant la clef
+(`LOCAL_CONFINED_PEER`) : le profil du navigateur, où MIAOU garde la clef, est lisible
+depuis l'intégrité basse.
+
+**`miaou/local/status`** `{}` → `{ servers: { <nom d'upstream>: {…} } }`. Une clef par
+serveur `local` actif, nommée comme l'upstream (donc comme le préfixe de ses outils :
+`local__read`) ; plusieurs instances possibles (`build(config)`). Recalculé à chaque
+appel.
+
+| Champ | Valeur |
+|---|---|
+| `roots[]` | `{path, ceiling, max_mode, git}` : chemin absolu résolu (`C:/…` sous Windows), plafond de mode, plafond effectif (le plafond borné par `dangerous_modes`, C9), état git |
+| `roots[].git` | `{branch, dirty, ahead, behind}` (`branch` null en HEAD détachée, `ahead`/`behind` null sans amont), ou `null` : pas un dépôt, dépôt qui commence au-dessus de la racine, famille git coupée, ou plus de 2 s |
+| `families` | `{fs, git, shell}` effectifs (`git` faux si git est introuvable, `shell` faux sans bac à sable ou sans bash) |
+| `dangerous_modes` | booléen de la config : faux interdira « tout accepter » et « accès réseau » |
+| `sandbox` | `{available, kind, reports_denials, reason, unrestricted_wide}` (AY-3 § 10, E8) : `kind` `"seatbelt"` (macOS) / `"landlock"` (Linux) / `null` ; `reports_denials` : des refus observés peuvent revenir dans `blocked` (macOS seulement, non exhaustif) ; `reason` : pourquoi le bac à sable manque (`null` s'il est là) ; `unrestricted_wide` : `unrestricted` ouvre l'écriture hors des racines (macOS), ou n'est que `sandboxed` + réseau (Linux, E6) — champ provisoire jusqu'à la maquette d'AY-3b. Sous Windows (AY-4, F4) : `available: false`, `kind: null`, en plus `fallback: "integrity-levels"` (absent ailleurs : pas de bac à sable, mais le shell tourne sous approbation, écriture limitée aux racines par l'intégrité basse, lecture et réseau ouverts — MIAOU applique la présentation Windows) et `labeled` (racines étiquetées Low par le serveur, pose finie : modification durable de l'arbre de l'utilisateur, à dire) ; `reason` « Windows : pas de bac à sable ; chaque commande est approuvée, sauf en `unrestricted` et sous un accord « toujours », et ne peut pas écrire hors des racines ; lecture et réseau ouverts » ; `shell_off` absent (sauf bash introuvable) |
+| `shell_off` | présent seulement quand la famille `shell` a été DEMANDÉE puis désactivée (E8) : sa cause, telle que dite au démarrage (« bac à sable indisponible : … », « bash introuvable (…) »). `sandbox` est publié que la famille soit demandée ou non, et ne connaît pas l'absence de bash : c'est ce champ, pas `sandbox.reason`, qui dit à MIAOU qu'il y a quelque chose à signaler |
+| `modes` | modes que le serveur applique (C9) : les cinq, `unrestricted` retiré si `dangerous_modes` est faux |
+
+**Mode, conversation, accords : `_meta` de `tools/call`** (AY-2, C1, C5). MIAOU pose sur
+chaque appel d'un outil `local` :
+
+```json
+"_meta": { "miaou/local": { "mode": "accept-edits", "conversation": "<id opaque>",
+                            "network": "open",
+                            "grants": [ { "tool": "git_commit" },
+                                        { "tool": "bash", "command": "make test", "cwd": "/abs/projet" },
+                                        { "tool": "bash", "prefix": ["uv", "run", "pytest"],
+                                          "cwd": "/abs/projet", "network": "open" } ] } }
+```
+
+`mode` : `read-only`, `ask`, `accept-edits`, `sandboxed`, `unrestricted` ; absent (ou
+`_meta` absent) = REFUS de tout geste soumis au mode, lectures servies (relecture A2,
+amende C2), inconnu = `read-only` (C1). MIAOU envoie donc le mode de tout appel vers un
+outil `local` dès qu'il en a lu un statut, même si la carte n'est plus `ok` (dernier
+statut lisible). Le serveur applique le plus
+restrictif du mode, du plafond de chaque racine touchée et de `dangerous_modes`.
+`conversation` nomme les instantanés (`refs/miaou/checkpoints/<conversation>/<n>` dans
+le dépôt ; forme simple `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` gardée telle quelle, autre
+chose remplacé par son empreinte). `grants` : accords « toujours dans cette
+conversation », gardés par MIAOU, renvoyés à chaque appel ; une opération git locale
+par entrée, jamais `git_push` ni `git_clone` (ignorés) ; pour le shell (AY-3, E3), la
+commande EXACTE et son dossier, comparés au caractère près après résolution du `cwd`
+(MIAOU recopie `command` et `cwd` de la carte), ou (E13, amende R2 et E3) un PRÉFIXE :
+`prefix`, liste de mots recopiés de `words` de la carte, qui libère toute commande
+SIMPLE dont les premiers mots sont ceux-là (comparaison par mots, jamais par
+caractères ; même `cwd` résolu). Une commande simple ne lance qu'un programme : aucun
+saut de ligne, retour chariot, `$` ni backtick, même entre guillemets, et aucun
+opérateur (`;`, `&`, `|`, `<`, `>`, `(`, `)`) ; une commande composée ne correspond
+à aucun préfixe et repose la question. Un préfixe est ignoré s'il a moins de
+`min_prefix` mots pour lui-même (arrêté sur un lanceur générique : `uv run`, `npx`,
+`env`, `sudo`…), si un mot contient `*`, `?` ou `[`, ou s'il vise `find`/`su`
+(accord exact seulement) ; une entrée qui porte `command` ET `prefix` est ignorée.
+`"network": "open"`
+dans l'accord quand la carte disait `sandbox.network: "open"` (absent ou autre valeur =
+coupé). Un accord donné réseau coupé ne libère pas un appel au réseau EFFECTIF ouvert,
+qui repose la question ; donné réseau ouvert, il vaut aussi réseau coupé. Motif : la
+commande exacte ne fixe pas le code exécuté (`npm test` lit `package.json`, que le
+modèle écrit librement en `accept-edits`). `network: "open"`
+(AY-3c, E9) : l'utilisateur a activé « accès réseau » ; effet sur `bash` et sur un
+commit à hooks en `ask`, `accept-edits`, `sandboxed` (`unrestricted` l'a déjà) ;
+ignoré en `read-only` et sous `dangerous_modes: false` ; toute autre valeur = coupé.
+Le `_meta` n'est pas lié au `requestState` : il est relu à chaque round.
+
+**Approbation : élicitation** (AY-e, C3). Un outil d'écriture que le mode ne libère pas
+rend un `InputRequiredResult` (relais MRTR du proxy, `docs/proxy.md`) : une question
+`elicitation/create` en mode `form`, schéma `{decision: enum}` — `["once", "refuse"]`
+pour un fichier, `["once", "conversation", "refuse"]` pour une écriture git locale
+(`conversation` : MIAOU ajoute l'accord à ses `grants`) — et un `message` autoportant
+(opération, chemin absolu, tailles et SHA-256 avant/après, diff coupé à 4 000
+caractères). MIAOU rejoue l'appel avec `inputResponses` et le `requestState` ; `refuse`
+ou `decline` avortent l'appel, `isError` au texte « Refusé par l'utilisateur : rien
+n'a été modifié. » Une approbation est **à usage unique** : rejouer la même requête
+finale repose la question (nouvel `InputRequiredResult`), rien ne s'exécute deux fois.
+Un `-32602` au rejeu (proxy redémarré, state expiré après 600 s) : reposer la question.
+Sans capacité d'élicitation déclarée : `-32021`. **En legacy, aucune question** (relecture
+A8) : un geste qui en demanderait une est refusé (`isError`, « … que le serveur `local` ne
+pose qu'à MIAOU (protocole MCP 2026-07-28) ») ; lectures et gestes libres servis. Un geste
+qui a changé entre la question répondue et son exécution est refusé (« Rien n'a été
+fait : le geste a changé entre la question et son exécution… ») : relancer l'appel.
+
+**Carte d'approbation : `_meta` de l'`InputRequiredResult`** (B1 du lot AY). Le schéma
+2026-07-28 de la question embarquée n'a pas de `_meta` ; le proxy remonte celui de chaque
+question d'un upstream inprocess dans le `_meta` du RÉSULTAT, rangé par espace puis
+sous la clé de la question dans `inputRequests` :
+`_meta["miaou/local"] = {"questions": {"<clé>": {…carte…}}}`. Champs figés par la
+maquette de MIAOU (R8, 2026-12-12), tous les gestes : `operation` (nom de l'outil),
+`mode` (mode effectif), `choices` (valeurs de `decision`), `approval` (nonce opaque,
+sans usage pour le client). Fichiers : `paths`, `diff` (unifié, coupé à 64 000
+caractères), `before_sha256`/`after_sha256` (`null` : absent), `size` (après
+l'écriture), `created_dirs`. Git : `command` (argv, URL masquée), `repository` ; `git_init` :
+`path`, `nested_in` ; `git_add` : `requested`, `files` ; `git_commit` : `branch`,
+`message`, `files` (`{status, path}`), `tree` (arbre de l'index à la question, `git
+write-tree` : un contenu ré-indexé depuis fait refuser le commit, seconde relecture n° 7 ;
+MIAOU le montre au « Détail technique »), `hooks`, `hooks_in_worktree`, `hooks_sandboxed`
+(AY-3, provisoire) ; `git_switch` :
+`from`, `to`, `create` ; `git_restore` : `paths`, `staged`, `lost_diff` ; `git_push` :
+`remote`, `url`, `branch`, `commits` (`{sha, subject}`, 40 au plus),
+`commits_truncated`, `full_history` ; `git_clone` : `url`, `path` ; `bash` (AY-3, E4) :
+`command` (chaîne, telle que reçue), `cwd`
+(absolu résolu), `sandbox` (`{kind, network: "open"|"closed"}` ; sous Windows, AY-4 F4 :
+`{kind: null, network: "open", fallback: "integrity-levels"}` — réseau toujours ouvert, un
+accord « toujours » s'y donne donc réseau ouvert ; `choices` garde `conversation`, F3 (e) :
+MIAOU accole l'avertissement au choix et à « élargir… »), `warnings` (textes
+consultatifs : sudo, commande réseau, `.git`, chemin hors racines), `checkpoint_scope`
+(dépôts que « défaire » couvrirait ; vide hors dépôt), et pour l'accord par préfixe
+(E13) `words` (les mots de la commande tels que le serveur les compare) et `min_prefix`
+(nombre minimal de mots d'un préfixe : les coupes plus courtes sont à griser), présents
+ensemble ou absents ensemble — absents pour une commande composée, une analyse qui
+échoue, `find`/`su`, ou une chaîne de lanceurs sans programme après elle : l'accord
+« toujours » est alors exact seulement. MIAOU ne découpe jamais la commande lui-même.
+Absente : en legacy
+(question en cours d'appel, pas de résultat), ou carte non reçue — MIAOU rend alors le
+`message`, autoportant.
+
+Écritures git (`git_init`, `git_add`, `git_commit`, `git_switch`, `git_restore`) :
+`["once", "conversation", "refuse"]` ; `git_push` et `git_clone` : `["once",
+"refuse"]`, posée dans TOUS les modes sauf `read-only`. Le message d'un commit cite
+les hooks qui s'exécuteront. Là où le bac à sable existe (AY-3, E12), ils tournent
+confinés au mode de la conversation (`hooks_sandboxed: true`) et le commit se traite
+comme les autres écritures git locales. Sans bac à sable (Windows), un commit qui en
+lancerait un est posé dans tout mode sauf `unrestricted`, `sandboxed` et accord
+`git_commit` compris, avec `["once", "refuse"]` seulement (B2). `checkpoint` est `null` pour `git_init`
+et `git_switch` (restaurer l'arbre ne les défait pas), `git_push` et `git_clone` (rien
+du dépôt à instantaner). Celui de `git_add` et `git_commit` existe, mais la restauration
+ne remet que l'arbre de travail : l'index reste indexé, le commit reste dans
+l'historique.
+
+**Résultat d'une écriture** (C7) : texte court au modèle, et pour MIAOU
+`_meta["miaou/local"] = {"diff": "<unifié, coupé à 64 000 caractères>", "checkpoint":
+"<jeton opaque>", "operation": "write|edit|move|delete", "paths": [...], "repositories":
+[...], "mode": "<mode effectif>"}`. `checkpoint` (`null` si rien n'a été pris) sert à
+« revenir à avant cet appel ». `repositories` : les dépôts (chemins absolus) dont l'arbre
+ENTIER reviendrait avec ce jeton, vide quand rien n'est dans un dépôt (seuls les fichiers
+copiés reviendraient) ; c'est la portée d'une restauration, que le client lit sans
+décoder le jeton. Écriture git : `{"operation", "command", "repository", "checkpoint", "mode"}`.
+Commande `bash` (AY-3) : `{"operation": "bash", "command", "cwd", "mode", "network":
+"open"|"closed", "exit_code", "checkpoint", "repositories"}` — `exit_code` : le code
+de sortie (négatif : tuée par ce signal), `null` quand la commande a été tuée à
+l'échéance —, plus `blocked: {count, samples:
+[{operation, target}]}` (5 au plus) quand le bac à sable a refusé quelque chose
+d'observable — macOS (journal non exhaustif), ou un dépôt créé par la commande et
+défait (`operation: "git-dir-created"` : `.git` supprimé sous Linux, E10 ; dépôt
+« bare » neutralisé sur les deux systèmes, O1), ou un lien d'une racine vers les
+dossiers de travail retiré (`operation: "link-to-workdir"` : un dépôt peut s'y trouver).
+`blocked` ABSENT veut dire
+« rien d'observé », jamais « rien de bloqué » : il n'y a jamais `count: 0` (E7). La
+question d'une commande offre `["once", "conversation", "refuse"]` ; `conversation` :
+MIAOU ajoute `{tool: "bash", command, cwd}` (ou `{tool: "bash", prefix, cwd}`, E13) à
+ses `grants`, plus `network: "open"` si la carte le disait.
+`mode` : le mode sous lequel le geste a tourné, celui de la conversation borné par le
+plafond des racines touchées et `dangerous_modes` ; MIAOU y lit sa marque « tout
+accepté », jamais dans le mode qu'il a envoyé.
+
+**`miaou/local/restore`** (AY-2, C10 — **amende AY-j**, qui voulait `miaou/local` sans
+méthode d'écriture) : `{server: <nom d'upstream>, checkpoint: <jeton>}` →
+`{restored: [...], removed: [...], undo: <jeton>}`. Revient à l'état de l'instantané :
+dans un dépôt, l'arbre de travail ENTIER (fichiers apparus depuis supprimés, ignorés et
+interdits non touchés, index non restauré) ; hors dépôt, les fichiers copiés.
+`undo` défait la restauration. **Garde d'origine** : comme `miaou/volatile-secrets`,
+seulement `Host` loopback au port du proxy ET `Origin` de même origine (MIAOU servi
+sous `/app/`) ET pair TCP loopback, sinon `LOCAL_ORIGIN_REFUSED`. Autres refus (`error.data.code`) :
+`LOCAL_UNKNOWN_SERVER`, `LOCAL_RESTORE_FAILED` (jeton invalide, instantané supprimé par
+le ménage, racine plafonnée en lecture seule — message lisible). Le jeton est une
+entrée du client : tout y est revalidé.
 
 ## Secrets volatils (extension `miaou/volatile-secrets`, lot AU)
 
@@ -470,8 +683,10 @@ qu'après la première saisie acceptée. Aucun `_meta` de `tools/list` ne
 signale l'attente : l'état se lit par l'extension.
 
 **La valeur** n'est jamais écrite sur disque, journalisée, ni rendue par une méthode,
-pas même masquée. Le proxy ne garde que des empreintes (HMAC, sel propre au processus),
-et l'instance construite par le serveur la détient. Elle est perdue à tout redémarrage
+pas même masquée. Le proxy ne garde que des empreintes (HMAC, sel propre au processus) ;
+l'instance construite par le serveur la détient, et le proxy la garde en mémoire à côté
+d'elle tant qu'elle est servie, pour masquer la trace d'un plantage d'outil avant de la
+journaliser (« Oublier » lâche les deux). Elle est perdue à tout redémarrage
 du proxy (SIGUSR1, mise à jour, `miaou/lifecycle/restart`) : `instance` change, les consommateurs
 repassent `pending`, et c'est au client de renvoyer une valeur qu'il détient comme
 acceptée.

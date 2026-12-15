@@ -565,7 +565,18 @@ def migrate_local(paths: list[Path], local: Path) -> Slimmed:
             f.write(json.dumps(result.content, indent=2, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, local)
+        try:
+            os.replace(tmp, local)
+        except OSError as e:
+            # Sous Windows, un fichier tout juste lu peut rester ouvert quelques
+            # instants par un antivirus ou l'indexation (WinError 5, mesuré sur
+            # le banc) : une trace Python n'en dit rien à l'opérateur. Pas de
+            # nouvelle tentative, qui masquerait un vrai refus de droits.
+            raise ValueError(
+                f"'{local}' n'a pas pu être remplacé ({e.strerror or e}) : un éditeur, "
+                f"un antivirus ou l'indexation de Windows le tient peut-être ouvert. "
+                f"Rien n'est modifié ; relancer --migrate-config dans quelques secondes."
+            ) from e
     except BaseException:
         # `local` est resté tel quel : ni `.tmp` ni sauvegarde ne doivent
         # bloquer la reprise (une `.bak` existante fait refuser la migration).

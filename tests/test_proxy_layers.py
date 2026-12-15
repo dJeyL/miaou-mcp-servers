@@ -1,6 +1,5 @@
 """Config en couches (`mcp_proxy/layers.py`) et dossier `state/`."""
 import json
-import stat
 import sys
 from pathlib import Path
 
@@ -38,6 +37,7 @@ from mcp_proxy.state import (
     migrate_legacy_state,
     tools_cache_beside,
 )
+from tests.secret_mode import assert_secret_mode
 
 
 def _write(path: Path, data) -> Path:
@@ -324,8 +324,8 @@ def test_migrate_local_writes_slim_file_and_backup_with_the_same_mode(tmp_path):
     assert json.loads(local.read_text()) == {"k": "secret"}
     backup = tmp_path / "config.json.bak"
     assert backup.read_text() == original
-    assert stat.S_IMODE(local.stat().st_mode) == 0o600
-    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert_secret_mode(local)
+    assert_secret_mode(backup)
     assert not needs_slimming([base, local], local)
 
 
@@ -461,7 +461,7 @@ def test_legacy_state_is_moved_not_rewritten(tmp_path):
     assert len(lines) == 2
     moved = tmp_path / "state" / "tokens.json"
     assert moved.read_text() == '{"up": {}}'
-    assert stat.S_IMODE(moved.stat().st_mode) == 0o600
+    assert_secret_mode(moved)
     assert (tmp_path / "state" / "tools-cache.json").exists()
     assert not tokens.exists()
     assert migrate_legacy_state(local) == []
@@ -626,12 +626,21 @@ def test_migration_diff_refuses_the_same_way(tmp_path, monkeypatch):
         migration_diff([base, local], local)
 
 
-def test_migrate_local_does_not_follow_a_stale_tmp_symlink(tmp_path):
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_migrate_local_does_not_write_through_a_stale_tmp_link(tmp_path, kind):
+    """Un `.tmp` périmé qui est un lien vers un autre fichier : l'écriture ne
+    doit pas l'atteindre. Le lien physique ne demande aucun privilège sous
+    Windows ; le lien symbolique y exige le mode développeur (WinError 1314
+    sans lui)."""
     base = _write(tmp_path / "config.defaults.json", {"port": 1})
     local = _write(tmp_path / "config.json", {"port": 1, "k": "v"})
     victim = tmp_path / "victime.txt"
     victim.write_text("intacte")
-    (tmp_path / "config.json.tmp").symlink_to(victim)
+    stale = tmp_path / "config.json.tmp"
+    if kind == "symlink":
+        stale.symlink_to(victim)
+    else:
+        stale.hardlink_to(victim)
     migrate_local([base, local], local)
     assert victim.read_text() == "intacte"
     assert json.loads(local.read_text()) == {"k": "v"}
@@ -647,11 +656,38 @@ def test_migrate_local_failed_write_leaves_the_original_and_no_leftovers(tmp_pat
         raise OSError("disque plein")
 
     monkeypatch.setattr(layers_mod.os, "replace", boom)
-    with pytest.raises(OSError):
+    # En `ValueError` : `main()` l'affiche en une ligne « Erreur : » au lieu
+    # d'une trace Python (WinError 5 d'un antivirus, passe 3.12 sous Windows).
+    with pytest.raises(ValueError, match="n'a pas pu être remplacé .disque plein.") as info:
         migrate_local([base, local], local)
+    assert "Rien n'est modifié" in str(info.value)
+    assert isinstance(info.value.__cause__, OSError)
     assert local.read_text() == original
     assert not (tmp_path / "config.json.tmp").exists()
     # Rien n'a été remplacé : la sauvegarde ne doit pas bloquer la reprise.
+    assert not (tmp_path / "config.json.bak").exists()
+
+
+def test_migrate_config_flag_reports_a_locked_file_in_one_line(tmp_path, monkeypatch, capsys):
+    """Le vrai `main()` : fichier tenu ouvert (WinError 5 sous Windows) →
+    « Erreur : … » et sortie en 1, pas de trace ; fichier et reprise intacts."""
+    _write(tmp_path / "config.defaults.json", {"port": 1})
+    local = _write(tmp_path / "config.json", {"port": 1, "x": 2})
+    original = local.read_text()
+
+    def locked(src, dst):
+        raise PermissionError(13, "Accès refusé")
+
+    monkeypatch.setattr(layers_mod.os, "replace", locked)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["mcp_proxy", "--migrate-config"])
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Erreur : ") and "(Accès refusé)" in err and "relancer --migrate-config" in err
+    assert "Traceback" not in err
+    assert local.read_text() == original
     assert not (tmp_path / "config.json.bak").exists()
 
 

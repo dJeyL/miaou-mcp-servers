@@ -5,7 +5,8 @@ Instructions pour travailler dans ce dépôt.
 ## Ce qu'est le projet
 
 Quatre serveurs MCP de développement (bench, weather, web, docs), un serveur de
-démonstration des secrets volatils (secret_demo) et un serveur proxy qui les agrège,
+démonstration des secrets volatils (secret_demo), un serveur d'accès aux fichiers et
+dépôts git locaux (local, lot AY) et un serveur proxy qui les agrège,
 extraits du dépôt [MIAOU](https://github.com/dJeyL/miaou), un client de chat web pour API
 OpenAI-compatible (single-file HTML). Ils servent à tester l'agrégation MCP de MIAOU : connexion, invocation d'outils, rendu des résultats non-text.
 
@@ -29,7 +30,7 @@ miaou-mcp-servers/
 │   ├── state.py          # state/ : tokens.json, tools-cache.json, déplacement des anciens <config>-*.json
 │   ├── volatile.py       # secrets volatils (lot AU) : marqueurs {"volatile": clef} du config inprocess, résolution, masquage
 │   ├── volatile_store.py # extension miaou/volatile-secrets : garde Host/Origin, status/submit/forget, validation séquentielle, empreintes
-│   ├── server.py         # build_proxy_server, catalogue, instructions, relais du `_meta` d'outil
+│   ├── server.py         # build_proxy_server, catalogue, instructions, relais du `_meta` d'outil, relais MRTR (sceau du requestState)
 │   ├── skills.py         # extension Skills agrégée : URI préfixées, bloc des instructions, repli read_skill
 │   ├── auth_in.py        # Resource Server OAuth (AB-1)
 │   ├── auth_out/         # client OAuth d'upstreams tiers (AB-2/AB-3), package
@@ -41,8 +42,10 @@ miaou-mcp-servers/
 │   ├── webapp.py         # MIAOU servi sous /app/ : clé miaou_dist, MiaouStaticFiles, garde et avertissements
 │   ├── llm_relay.py      # relais LLM sous /llm/<slug> (clé llm) : en-têtes en liste blanche, flux SSE, hors auth et CORS
 │   ├── origin_guard.py   # loopback_same_origin : Host loopback + même origine (relais LLM, secrets volatils)
+│   ├── pairing.py        # appairage de MIAOU pour `local` (relecture A1) : code au journal, miaou/local/pair → clef, en-tête Miaou-Local-Key
 │   ├── selfupdate.py     # mise à jour par lui-même (lot AT) : état git du clone, fast-forward vers le sha affiché
 │   ├── updater.py        # extension miaou/self-update : status/apply, sonde de 5 min, refus (supervision, appels en vol) ; restartable()
+│   ├── local_ext.py      # extension miaou/local (lot AY) : état des serveurs `local` (racines, plafonds, git), agrégé par upstream
 │   ├── lifecycle.py      # extension miaou/lifecycle (lot AV) : status (config relue), restart (sortie en 43), ProcessIdentity partagée avec les secrets
 │   └── entry.py          # CLI, main(), serve_http (redémarrage sur SIGUSR1 — sortie en 43 sous superviseur —, ExitRequest : 42 après mise à jour, 43 sur miaou/lifecycle/restart)
 ├── scripts/
@@ -50,11 +53,12 @@ miaou-mcp-servers/
 ├── miaou_dist/           # copie du dist/ de MIAOU pour l'image Docker — versionné VIDE (.gitkeep) ; contenu NON gitignoré, pour qu'un fork y versionne MIAOU — ne pas le committer ici
 ├── dev_auth_server.py    # serveur d'autorisation OAuth de DÉVELOPPEMENT (jamais en prod)
 ├── servers/
-│   ├── mcp_base.py       # classe de base partagée (MiaouMCPBase + make_opener + extension Skills)
+│   ├── mcp_base.py       # classe de base partagée (MiaouMCPBase + make_opener + extension Skills ; `utf8_console` en tête de tout point d'entrée, sortie cp1252 sans PYTHONUTF8)
 │   ├── mcp_bench.py      # banc d'essai général (port 8766)
 │   ├── mcp_weather.py    # météo réelle via wttr.in (port 8767)
 │   ├── mcp_web/          # téléchargement d'URL et recherche multi-moteurs (port 8768), package — `_meta` client sur fetch_url, `search/` = un module par moteur
 │   ├── mcp_secret_demo.py # démonstration des secrets volatils (port 8772), lot AU — désactivé par défaut
+│   ├── mcp_local/        # fichiers et dépôts git de l'ordinateur, dans des racines choisies (port 8773), lot AY — désactivé par défaut ; garde de chemins `paths.py`, git neutralisé `gitrun.py`, modes `modes.py`, approbation `approval.py`, écritures `fswrite.py`/`gitwrite.py`, instantanés `checkpoints.py`, shell `shell.py`, accord par préfixe `cmdwords.py` (E13) et bacs à sable `sandbox.py`/`sandbox_macos.py`/`sandbox_linux.py`/`confine.py` (AY-3), filet Windows `sandbox_windows.py` (AY-4)
 │   ├── skills/           # skills des serveurs mono-fichier : skills/<serveur>/<skill>/SKILL.md
 │   └── mcp_docs/         # extraction PDF/Office/Zip (port 8771), package — OBSOLÈTE, désactivé par défaut
 ├── docs/                 # domaines détaillés, lus à la demande (voir index en fin de fichier)
@@ -67,7 +71,11 @@ miaou-mcp-servers/
 │   ├── era_fixture_server.py  # upstream 2.x de test (stdio en subprocess, app http via build()) (non collecté)
 │   ├── fabricated_skills_server.py  # upstream 2.x de test aux entrées de skills fabriquées (non collecté)
 │   ├── legacy_stdio_fixture.py  # faux upstream stdio qui ne parle que `initialize` (non collecté)
+│   ├── paired.py         # clef d'appairage des suites qui parlent au vrai proxy (non collecté)
+│   ├── procs.py          # PID écrit par une fixture stdio, `alive`/`kill` portables POSIX/Windows (non collecté)
+│   ├── secret_mode.py    # ce qui protège un fichier secret : 0600 sous POSIX, ACL héritée sous Windows (non collecté)
 │   ├── volatile_fixture_server.py  # upstream inprocess à secret volatil : check_config, build qui accepte/refuse (non collecté)
+│   ├── elicit_fixture_server.py  # upstream inprocess dont les outils élicitent une approbation (Resolve + Elicit), RUNS (non collecté)
 │   ├── test_base.py
 │   ├── test_bench.py
 │   ├── test_weather.py
@@ -77,6 +85,16 @@ miaou-mcp-servers/
 │   ├── test_web_search.py  # search/image_search : chaîne de repli, pauses, budget, config
 │   ├── test_web_hardening.py  # durcissements : URL invalide, bombe gzip, sonde de favicon, alias d'URL finale, filtre canonical_url
 │   ├── test_secret_demo.py
+│   ├── test_local_paths.py  # garde de chemins de `local` : formes Windows pures, liens, casse, propriété sur chemins générés
+│   ├── test_local_fs.py  # outils fs de `local` (list, glob, grep, read)
+│   ├── test_local_git.py  # outils git de `local`, rien de la config du dépôt exécuté, index intact
+│   ├── test_local_write.py  # écritures fs de `local` (AY-2) : modes, approbation à usage unique sur vrai uvicorn, instantanés
+│   ├── test_local_gitwrite.py  # écritures git de `local` (AY-2) : accords, push toujours approuvé, hooks et R1, miaou/local/restore, garde B3 ; commit à hooks confiné (E12)
+│   ├── test_local_shell.py  # outil bash de `local` (AY-3) : grille, accord exact, filtre seccomp interprété, chaque fermeture du bac à sable (macOS ou Linux), vrai proxy
+│   ├── test_local_windows.py  # bash de `local` sous Windows (AY-4) : grille, inventaire des étiquettes (purs), chaque fermeture du filet Low IL + Job (Windows)
+│   ├── test_proxy_local.py  # `local` derrière le proxy, extension miaou/local
+│   ├── test_proxy_pairing.py  # appairage (relecture A1) : clef exigée, code, port fermé, commande qui s'appelle elle-même
+│   ├── test_proxy_mrtr.py  # relais MRTR (lot AY-2) : élicitation d'un inprocess relayée, requestState scellé au proxy, vrai uvicorn
 │   ├── test_docs.py
 │   ├── test_proxy.py
 │   ├── test_proxy_layers.py  # config en couches (vecteurs RFC 7386, allègement), state/
@@ -111,7 +129,8 @@ miaou-mcp-servers/
 
 ## Les serveurs en un coup d'œil
 
-Quatre serveurs de banc d'essai, un serveur de démonstration, et un proxy qui les agrège.
+Quatre serveurs de banc d'essai, un serveur de démonstration, un serveur de fichiers
+locaux, et un proxy qui les agrège.
 Le détail de chacun (outils, contrats, variables d'environnement, décisions) est dans
 **`docs/servers.md`** — à lire quand on touche au serveur concerné, pas avant.
 
@@ -121,6 +140,7 @@ Le détail de chacun (outils, contrats, variables d'environnement, décisions) e
 | `mcp_weather.py` | 8767 | Météo réelle via wttr.in | `get_weather` (`astronomy`, `hourly`, `extract`) |
 | `mcp_web/` | 8768 | Téléchargement d'URL, cache disque par checksum, pagination ; recherche multi-moteurs (Brave → Ollama → DDG, ordre en config) | `fetch_url`, `fetch_read`, `fetch_list`, `fetch_resource`, `search`, `image_search` (si un moteur sait chercher des images) |
 | `mcp_secret_demo.py` | 8772 | Démonstration des secrets volatils : `check_config`, `build` qui teste le mot de passe et lève `CredentialsRejected` | `whoami` |
+| `mcp_local/` | 8773 | Fichiers et dépôts git de l'ordinateur, dans des racines choisies ; écritures sous le mode de la conversation, approuvées par élicitation (AY-2) ; shell confiné macOS/Linux (AY-3), approuvé sous Windows en intégrité basse (AY-4) — famille `shell` désactivée par défaut — **désactivé par défaut** | `list`, `glob`, `grep`, `read`, `write`, `edit`, `move`, `delete`, `git_status`, `git_diff`, `git_log`, `git_show`, `git_blame`, `git_init`, `git_add`, `git_commit`, `git_switch`, `git_restore`, `git_push`, `git_clone`, `bash` |
 | `mcp_docs/` | 8771 | Extraction PDF/Office/Zip — **obsolète, désactivé par défaut** | `list`, `read`, `search`, `extract`, `drop_session` |
 | `mcp_proxy/` | 8765 | Agrège tout sur un port, préfixe les outils (`bench__echo`…) et les skills ; sert MIAOU sous `/app/` si `miaou_dist` est posée ; relaie des API de LLM sous `/llm/<slug>` si `llm.backends` en déclare | (+ `status` si auth sortante, `read_skill` si une skill est servie) |
 
@@ -157,6 +177,7 @@ MIAOU_SECRET_DEMO_PASSWORD=miaou uv run servers/mcp_secret_demo.py  # HTTP 127.0
 # mcp_web et mcp_docs sont des packages (pas des scripts plats) — lancement différent :
 uv run --directory servers python -m mcp_web         # HTTP 127.0.0.1:8768
 uv run --directory servers python -m mcp_docs        # HTTP 127.0.0.1:8771
+MIAOU_LOCAL_ROOTS=~/dev/projet uv run --directory servers python -m mcp_local  # HTTP 127.0.0.1:8773, lecture seule (écritures : via le proxy)
 
 # Proxy (agrège tout sur un seul port)
 uv run mcp_proxy                        # config.defaults.jsonc + config.site.jsonc + config.jsonc
@@ -172,11 +193,15 @@ scripts/supervise.sh                    # uv run mcp_proxy, relancé après une 
 ```
 
 **Instance locale du proxy** : lancée par l'utilisateur au premier plan dans un terminal, pas
-sous launchd ; `.git/hooks/post-commit` (non versionné) lui envoie SIGUSR1 après chaque
-commit sur `main`, ce qui la redémarre sur place (`serve_http`, `docs/proxy.md`).
-`execv` ne repasse pas par `uv run` : un changement de dépendance, ou du gestionnaire
-lui-même, exige un relancement manuel AVANT le commit — une instance au code sans
-gestionnaire meurt au SIGUSR1, et le hook dit quand même « redémarré ». Le motif du hook
+sous launchd, et sous `scripts/supervise.sh` (constaté le 2026-12-10 ; `pgrep -fl supervise`
+pour le vérifier) ; `.git/hooks/post-commit` (non versionné) lui envoie SIGUSR1 après chaque
+commit sur `main`. Sous superviseur, le SIGUSR1 la fait sortir en 43 et `supervise.sh`
+relance `uv run` : après chaque commit, `uv` et l'interpréteur ont de NOUVEAUX PID, et
+c'est normal — ne pas le signaler en anomalie. Sans superviseur, elle se redémarre sur
+place (`serve_http`, `docs/proxy.md`) en gardant son PID, mais `execv` ne repasse pas par
+`uv run` : un changement de dépendance, ou du gestionnaire lui-même, exige alors un
+relancement manuel AVANT le commit — une instance au code sans gestionnaire meurt au
+SIGUSR1, et le hook dit quand même « redémarré ». Le motif du hook
 vise toutes les instances du poste : un proxy de test lancé à côté se redémarre aussi,
 et un `pkill` de test au même motif touche l'instance de l'utilisateur.
 
@@ -272,6 +297,13 @@ auprès de serveurs tiers (campagne AB) — **désactivé par défaut** dans les
 sans clé `auth` dans `config.jsonc`, le comportement est celui d'avant le lot, à
 l'octet près. Détail : `docs/auth.md`.
 
+Les outils `local__*` et `miaou/local/status` (lot AY, B3) ne répondent qu'à un pair
+loopback, `Host` loopback, et `Origin` absent ou de même origine
+(`origin_guard.local_client`), PUIS à la clef d'appairage de MIAOU (`pairing.py`, en-tête
+`Miaou-Local-Key`, relecture A1) : `local` ne sert que MIAOU appairé — pas une page web,
+ni MIAOU en `file://`, ni un programme de la machine sans clef (une commande `bash` en
+est un).
+
 Deux surfaces sont gardées par l'origine (`origin_guard.loopback_same_origin`) : elles
 ne répondent qu'à `Host` `127.0.0.1`/`localhost` au port du proxy ET à une requête de
 même origine (MIAOU servi sous `/app/`). L'extension `miaou/volatile-secrets` (lot AU)
@@ -291,7 +323,10 @@ signature Python et la docstring. Aucune déclaration manuelle dans un registre.
 (`mcp.server.mcpserver.exceptions`, ou une sous-classe — celle de `mcp_docs` en est
 une). En 2.x, `MCPServer` ne transmet le texte d'une exception d'outil QUE pour celle-là :
 toute autre exception est traitée en plantage et rendue en « Error executing tool <nom> »
-nu, sans un mot du motif — en silence, puisque l'appel reste un `isError` ordinaire. Une
+nu, sans un mot du motif — en silence, puisque l'appel reste un `isError` ordinaire.
+(Derrière le proxy, un outil inprocess qui plante est rendu au modèle en texte générique
+et sa cause part au journal du proxy : lisible pour l'opérateur, toujours pas pour le
+modèle.) Une
 `MCPError` levée par un outil sort, elle, en erreur JSON-RPC (`data` intact) : c'est le
 canal d'un contrat machine comme REF_UNKNOWN, jamais d'un refus que le modèle doit lire.
 
@@ -378,7 +413,7 @@ lots — piège déjà payé côté MIAOU.
   (`skills_dir` et où le poser, validation au démarrage, ensemble de fichiers figé
   mais contenu relu, `SkillFileResource` et les octets intacts, `requires_skill`,
   PyYAML paresseux, base importée par `from mcp_base` sous peine de skills invisibles au proxy, jamais d'URI de skill dans le texte libre). `mcp_bench` (chemins de
-  résultat D8/D9, seul serveur à publier des `instructions` et une skill exigée
+  résultat D8/D9, premier serveur à publier des `instructions` et une skill exigée
   par ses outils — consigne durable qui se nomme au lieu de se désigner, règle
   « non contractuel » portée par la skill, et qui lui interdit de servir d'upstream muet
   dans les tests ; `sleep` et son `_SLEEP_CAP`, dont le clamp teste NaN à part parce
@@ -413,7 +448,81 @@ lots — piège déjà payé côté MIAOU.
   contrat d'un serveur à secret volatil — `check_config` sans appel sortant et
   `ConfigIncomplete`, `build` qui s'authentifie et lève `CredentialsRejected`, toute autre
   panne indéterminée, `instances` testées toutes, `delay_s`, valeur jamais citée, skill
-  facultative `secret-demo` sans `requires_skill`).
+  facultative `secret-demo` sans `requires_skill`), `mcp_local` (lot AY-1, lecture : config
+  `roots`/`families`/`deny` et ses refus d'init (`git_path` absolu et hors racines, git du PATH résolu et refusé sous une racine — `find_git`), garde `PathGuard.resolve` — `normalize_input`
+  pure et ses formes Windows, `realpath`, appartenance par composantes, casse ignorée sous
+  macOS/Windows (jusque dans les chemins passés à git, `rel_within`), refus sans la cible —, interdits fixes et `.git` pour `fs`, chemin de
+  `--config` non connu de l'inprocess, liste par `git ls-files` ou disque et `check-ignore`,
+  motif sans `/` sur le nom, jokers voisins fusionnés, `GLOB_WILDCARD_CAP` et `GLOB_FILTER_BUDGET_S`, `read` numéroté à empreinte SHA-256 et bloc image, grep en
+  sous-processus tué à l'échéance (GIL et ReDoS), numéros de ligne de `read`, `gitrun` qui n'exécute rien de la config
+  — filtres `clean`/`process` neutralisés par pilote —, interdits exclus des sorties git par
+  pathspec, NFC sous macOS, `GIT_OPTIONAL_LOCKS`, révisions
+  vérifiées, dépôt au-dessus de la racine refusé, `miaou_local_status` ;
+  `instructions` mesurées sur quatre modèles dans MIAOU — gpt-oss cherchait dans la
+  bibliothèque de l'Espace —, `TOOL_PREFIX` en tête des descriptions, jamais « serveur
+  local », et skill `local` exigée ; lot AY-2 : mode lu dans `_meta["miaou/local"]`
+  de `tools/call` — absent = refus (relecture A2) levé avant le plan (`_preflight`), inconnu = `read-only`, plus restrictif avec le
+  plafond de chaque racine et `dangerous_modes`, grille R4, refus qui nomment mode et
+  source —, `approval` par `Resolve` invisible du modèle, question `once`/`refuse`
+  autoportante et sans `_meta` au fil en 2026-07-28, carte (B1) posée par `_gate` à côté
+  du nonce, `Plan.card()`/`GitPlan.card`, déterministe, usage unique par
+  nonce retrouvé sous l'empreinte `asked` (`Nonces`, privés `_render_request` et
+  `_request_digest` du SDK sous test), `write`/`edit`/`move`/`delete` avec
+  `expected_sha256` lu avant d'écrire, écriture atomique, fichier neuf au mode d'un `open` (`NEW_FILE_MODE`), CRLF/BOM/latin-1 gardés,
+  diff (`git diff --no-index` borné, `_git_hunks` ; `difflib` sans git sous `DIFFLIB_MAX_LINES`) et jeton d'instantané dans le `_meta` du résultat, instantané par index
+  temporaire `refs/miaou/checkpoints/<conversation>/<n>` dédoublonné, casse ignorée (`rel_within`), copie hors
+  dépôt ou d'un ignoré sous `state/local/`, restauration qui se défait, ménage
+  `checkpoint_days`/200 ; `safe.bareRepository=explicit` et `.git` exigé — faux dépôt
+  « bare » écrit par le modèle ; écritures git `gitwrite.py` — famille locale à accord,
+  push/clone toujours approuvés, URL de clone filtrée et masquée, hooks d'un commit
+  exécutés et listés, arbre de l'index (`write-tree`) dans la carte et l'empreinte, R1 (empreintes de `.git` remises en l'état, liens par leur cible, « impossible » dit), filtres de
+  l'utilisateur gardés, hook = question hors `unrestricted` SANS bac à sable (B2), commit à hooks confiné là où il existe (E12, `Shell.git_wrap`, `hooks_sandboxed` ; libre = racines de `Shell.free_roots`, comme `bash`), liste de tout le dossier sauf `*.sample`, sortie d'échec rendue ; ni `init` ni `switch` instantanés —, `miaou_local_restore` refusé
+  sous plafond `read-only` ; en autonome, `_StandaloneGuard` : 403 à toute `Origin`, pair ou `Host` non loopback, et lecture seule en HTTP (`STANDALONE_READ_ONLY`, faute d'appairage) ;
+  lot AY-3 : outil `bash` (`shell.py`) — consigne D dans sa description (pas de `| tail`,
+  `2>&1`, `echo $?`), accord « toujours » par préfixe de mots (E13, `cmdwords.py` : garde
+  « commande simple » par caractères bruts puis `shlex` sans commentaires, testée en
+  propriété contre bash ; `min_prefix` et la chaîne de lanceurs `LAUNCHERS`, `EXACT_ONLY`
+  `find`/`su`/`eval`/`script`/`parallel` (S3-7), options d'un lanceur à positionnel absorbées (S3-6), glob refusé dans un préfixe) —, sans état, groupe de processus tué à l'échéance et
+  à la fin, sortie début + fin plafonnée, environnement en liste blanche et dossier de
+  travail par conversation, grille (read-only libre, ask/accept-edits approuvés,
+  accord par commande exacte, `cwd` résolu et réseau), axe réseau `network: "open"`
+  (`network_open`), instantané du dépôt du `cwd`, carte et `blocked` (jamais 0) ;
+  `sandbox.Policy` commune, lecture étroite (`tool_dirs`, `read_paths` ; Linux seulement, macOS ne ferme que `$HOME`, S3-8), liste fermée ;
+  macOS `sandbox_macos` (profil Seatbelt, regex `.git`, Mach en liste blanche,
+  `DenialWatcher` partagé, non exhaustif mesuré, cfprefsd hors liste, terminaux et
+  signaux fermés, `.git` d'un commit en liste de noms) ; dépôts sous les racines
+  (`prepare_scans`, dossiers de travail sautés, `.git` et « bare » jugés par `bare_form`, identité par inode, `SCAN_CAP`
+  = 1 000 000 mesuré, racine elle-même parcourue, « bare » fermé avant — ancêtres en
+  `literal` sous macOS — et neutralisé après, droits et `chflags` levés pour défaire, lien
+  vers le dossier de travail retiré (`link-to-workdir`), même retour après un hook confiné, survivants `setsid` tués en fin de commande par marque + témoin (`sandbox_macos.Mark`, `kill_marked`, `sandbox_check` variadique sous arm64), survivant `setsid` macOS (S3-3 : `HEAD`/`commondir` non créables sous les racines hors dossier de travail, `BARE_NAMES`, et dépôt DÉPLACÉ depuis le dossier de travail repéré par identité au relevé `note_work`, défait à la commande suivante, relevé macOS seulement — inode ext4 réutilisé),
+  garde `bare_repo_around` des écritures `fs`) ; Linux `sandbox_linux` + lanceur
+  `confine.py` (Landlock ABI 4 décomposé autour des chemins fermés et des `.git`, `/dev`
+  fichier par fichier, seccomp — protocole, `setsid`/`setpgid`, signaux vers le proxy et
+  ses ancêtres, PID 1 et fils (TID) compris (`protected_targets`,
+  `tkill`/`pidfd_send_signal` refusés), scope de
+  signaux Landlock à l'ABI 6 non mesuré —, `.git` apparu supprimé sans suivre de lien —
+  E10, `unrestricted` = `sandboxed` + réseau, autres programmes signalables avant
+  l'ABI 6) ; commit confiné sur une COPIE FILTRÉE de la config globale
+  (`filtered_global_config`, O2) ; R1 étendu à `commondir`,
+  `config.worktree`, worktrees, modules, alternates, fichiers remis avant tout appel à
+  git ; famille tombée sans bac à sable (E8), et si `$HOME` n'est pas le `pw_dir` du compte (S3-10, `home_mismatch`) ; instantané qui exclut un dépôt imbriqué
+  sans commit (`_empty_nested`) ; lot AY-4, shell sous Windows sans bac à sable
+  (`sandbox_windows.py`) : grille `_SHELL_NO_SANDBOX` (`read-only` refusé, `sandboxed` =
+  approbation, accords gardés), `fallback: "integrity-levels"`, lanceur `Proc` (jeton Low sans privilèges (S4-4),
+  `CREATE_SUSPENDED`, liste de handles, Job `KILL_ON_JOB_CLOSE`, `TerminateJobObject` puis
+  tubes, échec = refus sans relance, F9), Git Bash `usr\bin\bash.exe` (`find_git_bash`) lancé depuis une
+  COPIE privée de Git (`PrivateGit` : objet MSYS global fermé au Low dès qu'un Git Bash ordinaire
+  tourne, copie entière sous `%LOCALAPPDATA%\miaou-local\git-low`, clef = empreinte de `msys-2.0.dll` et `git.exe`, ménage limité à ses copies (S4-5),
+  refus pendant la préparation, `msys_blocked` en repli),
+  commande passée par `MIAOU_LOCAL_COMMAND` (la ligne de commande MSYS la redécoupe),
+  environnement Windows, étiquettes `LabelBook` (inventaire `labels.json` écrit avant,
+  pose en tâche de fond et « étiquetage en cours », racine déjà Low jamais touchée,
+  retrait au démarrage (entrée désactivée : par le proxy, `release_orphan_labels`, S4-9), inventaire verrouillé contre un autre proxy (`hold_inventory`), dossiers protégés Medium — état du serveur compris, reposés avant
+  chaque commande, absents créés vides (S4-1), `.ssh`/`.gnupg` par nom et cible, lien fermé lui-même (S4-3), cible illisible en SSH (WinError 448) gardée par son nom (`realpath_or_name`), échec = tout refusé —, dossier de travail Low),
+  `windows_protect` (Medium explicite + handle `0x81` sans partage de suppression sur
+  chaque `.git`, `.GIT` compris, `.git` jonction refusé, F6 (b'')), racine coupée refusée (F10, et sa limite entre racines),
+  dépôt neuf défait par chemins et trou dit, jonctions jamais traversées, `/tmp` refusé
+  par la garde (F11), textes Windows (F8)).
 - **`docs/proxy.md`** — `mcp_proxy/` hors auth : les trois types d'upstream
   (inprocess/stdio/http) et leur démarrage (distants d'abord, en parallèle, journal dans
   l'ordre de la config ; stdio en tâche de service), `build_upstreams`/
@@ -427,7 +536,7 @@ lots — piège déjà payé côté MIAOU.
   inconnu, `merge --ff-only` vers le sha affiché, arbre sale refusé en amont et retour
   arrière d'un checkout interrompu qui en dépend, git jamais interactif et tué par
   groupe de processus —, `updater.py` — sonde de 5 min, `checking`, refus dans
-  l'ordre, `InFlight`, genre `miaou` sans redémarrage —, sortie en 42 par
+  l'ordre, `InFlight`, étape git qui attend la sonde en cours (`_probe_lock`), genre `miaou` sans redémarrage et état refait par une sonde commencée après le merge (`refresh(after=…)`) —, sortie en 42 par
   `ExitRequest` examinée avant le SIGUSR1, `scripts/supervise.sh` exécuté ou sourcé
   (une relance sur 43 désarme l'indication de retour arrière),
   `.gitattributes` LF), le redémarrage à la demande (lot AV : `configwatch.py` —
@@ -458,14 +567,20 @@ lots — piège déjà payé côté MIAOU.
   autre config, anciens fichiers déplacés sans réécriture), le pattern
   `build(config)` pour plusieurs instances d'un même module, la borne `call_timeout`
   d'un appel d'outil stdio/http (défaut 300 s, `isError` clair, `InFlight` libéré) et le
-  nom d'upstream validé, ce que `call_tool`
+  nom d'upstream validé, le relais MRTR d'un outil inprocess qui élicite (lot AY-2 :
+  `Context` de la requête transmis à `InProcessUpstream.call_tool`, `requestState` scellé
+  par `RequestStateBoundary` au proxy et lié au nom préfixé, clé éphémère, rien en vol
+  entre deux rounds, stdio/http non relayés, `lift_question_meta` qui remonte le `_meta`
+  des questions dans celui de l'`InputRequiredResult`), ce que `call_tool`
   relaie d'un upstream stdio/http (`relay_call_result` : `content`, `isError`,
   `_meta` sans le `serverInfo` de l'upstream, pas `structuredContent`), ce qu'il rend en erreur depuis le SDK 2.x
   (`isError` + `str(e)` comme en 1.x — la `MCPError` d'un upstream http déballée
   du task group de `call_tool` —, sauf les deux contrats en `MCPError` :
   AUTHORIZATION_REQUIRED — réservé à un upstream qui a un authorizer, un upstream
   sans OAuth et sans session étant « injoignable » — et une `MCPError` d'upstream
-  INPROCESS), la panne d'un upstream isolée dans `tools/list` (un stdio mort ne fait
+  INPROCESS ; le plantage d'un outil inprocess — `UnexpectedToolError` → `ToolCrashed` —
+  rendu au modèle en texte générique, sa cause au journal en `ERROR:` avec sa trace,
+  masquée par la valeur du secret volatil que `adopt` garde à côté de l'instance), la panne d'un upstream isolée dans `tools/list` (un stdio mort ne fait
   plus tomber les autres), les schémas
   d'entrée complétés par `_object_schema` (un seul outil sans `type: object`
   ferait rejeter tout `tools/list`) et purgés de `x-mcp-header`
@@ -528,10 +643,21 @@ lots — piège déjà payé côté MIAOU.
   facultatif), 502/504 au format OpenAI, coupure sur panne en cours de flux,
   `disabled`, slugs de `backends` jugés comme `mcpServers` par `--print-config`,
   `prepare_config` qui valide, exemple `openrouter` désactivé dans la base.
+  Extension `miaou/local` (`local_ext.py`, lot AY) : installée au lifespan après le
+  démarrage des upstreams et seulement si un serveur `local` a démarré (crochet
+  `miaou_local_status` du module), état recalculé à chaque appel hors de la boucle ;
+  `miaou/local/restore` (AY-2) vers le crochet `miaou_local_restore`, garde
+  `loopback_same_origin` sur le port passé à `build_app`, refus `LOCAL_*` ; appairage
+  (relecture A1, `pairing.py` : `Pairing(state/local-pairing.json)`, `pairing=None` =
+  fermé, `Lifecycle.guard`, `tell_port`/`peer_confined`, `tests/paired.py`) ; garde B3
+  (`origin_guard.local_client`) au relais `tools/call` d'un upstream `local` et sur
+  `status`, port passé à `build_proxy_server`.
 - **`docs/auth.md`** — campagne AB, les deux sens sans rapport entre eux. Entrante
   (AB-1 : le proxy est Resource Server, `JwtTokenVerifier`, validation d'audience
   RFC 8707 non désactivable, `dev_auth_server.py`). Sortante (AB-2 : le proxy est
-  client OAuth d'un tiers, `UpstreamTokenStorage` et ses gardes d'écriture, parcours
+  client OAuth d'un tiers, `UpstreamTokenStorage` et ses gardes d'écriture (0600 sans effet sous Windows, où
+  seule l'ACL héritée du dossier protège — mesurée hors profil : lisible et modifiable
+  de tout compte), parcours
   `/authorize/{name}` + `/callback` et le recalcul de la surface publiée qui suit
   (`on_authorized`), scopes et le 403 qui n'est pas une panne, le
   troisième état « connu mais pas autorisé » et les DEUX conditions de
@@ -580,7 +706,24 @@ lots — piège déjà payé côté MIAOU.
   relayées telles quelles, `resources/read` et `Mcp-Name`, `miaou/requiresSkill`,
   bloc des instructions, repli `read_skill` à masquer par sa marque, préfixe double
   d'un proxy chaîné et la collision d'approbations qu'il rend possible, et le réflexe
-  `miaou__skills__read` mesuré avec MIAOU actuel), l'extension `miaou/volatile-secrets`
+  `miaou__skills__read` mesuré avec MIAOU actuel), l'extension `miaou/local` (lot AY :
+  déclarée seulement si un serveur `local` a démarré, `miaou/local/status` et ses
+  `servers.<upstream>` — `roots` avec plafond et état git ou `null`, `families`,
+  `dangerous_modes`, `sandbox`, `modes` appliqués et `max_mode` par racine — ; appairage
+  (relecture A1 : `Miaou-Local-Key`, `miaou/local/pair` code → clef,
+  `LOCAL_PAIRING_REQUIRED`/`LOCAL_PAIRING_CODE_REFUSED`/`LOCAL_CONFINED_PEER`) ; garde B3
+  des outils `local__*` et de `status` : `Origin` absent ou de même origine, pair et
+  `Host` loopback, MIAOU en `file://` refusé, `LOCAL_ORIGIN_REFUSED`, listage non couvert, jamais derrière un reverse proxy local ; AY-2 : `_meta["miaou/local"]` de `tools/call` — `mode`, `conversation`,
+  `grants` sans push ni clone —, `tree` de la carte de commit, question d'élicitation `decision` au message
+  autoportant, usage unique, `-32602` à reposer, pas de `_meta` sur la question en
+  2026-07-28 mais carte d'approbation (B1) dans `_meta["miaou/local"].questions.<clé>`
+  de l'`InputRequiredResult`, champs figés par la maquette (R8), `_meta` du résultat — `diff`, `mode` effectif (marque « tout accepté »), `checkpoint` opaque, `null` pour init, switch, push et clone, et sur add/commit l'arbre seul revient ; questions git, push et
+  clone posées dans tout mode ; `miaou/local/restore` sous garde d'origine, qui amende
+  AY-j, `undo`, refus `LOCAL_*` ; AY-3 : `status.sandbox` et `unrestricted_wide`, `status.shell_off` (famille demandée puis tombée) ; AY-4 : `sandbox.fallback` et `labeled` sous Windows, carte `sandbox: {kind: null, network: "open", fallback}`, accord
+  `{tool: bash, command, cwd, network}` (accord réseau coupé ≠ réseau ouvert) ou par préfixe
+  `{tool: bash, prefix, cwd, network}` (E13 : commande simple seulement, `words`/`min_prefix`
+  de la carte, MIAOU ne découpe rien, préfixe trop court ignoré), `network: "open"`, carte d'une commande, `_meta` du
+  résultat de `bash` et `blocked` absent plutôt que 0, `git-dir-created`/`link-to-workdir`, `hooks_sandboxed`), l'extension `miaou/volatile-secrets`
   (lot AU : garde `Host` loopback au port ET `Origin` de même origine, `status` et son
   `instance`, entrée par clef — `held`, `state`, `verdict` —, `submit` séquentiel arrêté
   au premier refus, valeur refusée jamais retestée, valeur acceptée = no-op, `forget`,
@@ -593,7 +736,7 @@ lots — piège déjà payé côté MIAOU.
   `update.kind` miaou/proxy/both, `served_build` —, `miaou/update/apply` vers le sha
   exact, `restart` faux pour MIAOU seul, refus `UPDATE_*` dans `error.data.code`),
   l'extension `miaou/lifecycle` (lot AV : publiée par défaut, retirée par la clef
-  `lifecycle: false` — ni méthode ni déclaration —, sans garde d'origine,
+  `lifecycle: false` — ni méthode ni déclaration —, sans garde d'origine, `restart` sous clef d'appairage quand un `local` est servi (`LOCAL_PAIRING_REQUIRED` en premier refus),
   `status` relu à chaque appel — `instance` partagé avec les secrets, `restartable`,
   `config.state` unchanged/changed/invalid, chemins `mcpServers.<nom>` ou clef racine
   plafonnés à 20, ce qui compte comme changement —, `restart` et ses refus
@@ -622,13 +765,20 @@ lots — piège déjà payé côté MIAOU.
   du mock de réponse de `test_web.py` (queue de remplissage compressible, garde
   verte des deux côtés), `test_proxy_selfupdate.py` et ses vrais dépôts jetables
   (remote `fork`, branche `trunk`, config git de l'utilisateur neutralisée, faux
-  `git` en tête du PATH pour l'authentification refusée et le timeout, absence de
+  `git` en Python lancé à sa place par `route_git` pour l'authentification refusée et
+  le timeout, absence de
   `FETCH_HEAD` comme preuve qu'aucun fetch n'a eu lieu), `test_proxy_configwatch.py`
   (chaînes jetables sous `tmp_path`, un `invalid` par sortie en 1 de config de
   `main()` comparé au message de `main()` lui-même, `bind` sur un port occupé),
   `test_proxy_lifecycle.py` (refus de `restart` dans l'ordre, chacun avec les suivants
   réunis ; sortie en 43 sur vrai uvicorn ; vrai `main()` sous `supervise.sh`, revenu
   avec un autre `instance`, groupe de processus tué à la fin),
+  les suites du serveur `local` (garde testée en propriété sur des chemins générés, garde « commande simple » d'E13
+  rejouée contre un vrai bash à programmes témoins,
+  formes Windows par fonction pure, scripts témoins de la config git du dépôt et leur
+  témoin, index intact, chaque protection rejouée sans elle),
+  `test_proxy_mrtr.py` (relais MRTR : `elicit_fixture_server.py` et son compteur `RUNS`,
+  vrai uvicorn, deux ères, rejeux altérés ou forgés refusés, chaque geste rejoué sans lui),
   `test_proxy_llm.py` (amont enregistreur injecté par `transport`, deux vrais uvicorn
   pour le streaming et le départ du client, qu'`ASGITransport` ne prouve pas),
   `test_proxy_webapp.py` et son vrai uvicorn sur port
@@ -637,6 +787,10 @@ lots — piège déjà payé côté MIAOU.
   stdio des deux ères, app http sur `httpx2.ASGITransport`, middleware qui imite
   un serveur 1.x, identité legacy comparée au mode `legacy`), l'opener qui route par URL de `test_web_pagemeta.py`
   (favicon, sonde unique par origine) et le cache de favicons vidé en fixture,
+  la portabilité Windows (aucun script lancé par son nom sans `.exe`, PID écrit par la
+  fixture et `tests/procs.py` au lieu de `pgrep` et du signal 0, `assert_secret_mode`
+  et ses ACL héritées, lien physique à côté du symbolique, environnement et tri
+  insensibles à la casse, `taskkill` refusé en session SSH, copie privée de Git une par session),
   et les bancs manuels
   non collectés : `tests/live_call.py`, qui parle le vrai transport
   streamable-http comme MIAOU (`-H/--header`, truststore, affiche le `_meta`, et

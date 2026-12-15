@@ -11,12 +11,27 @@ import copy
 import importlib
 import os
 import sys
+import traceback
 from abc import ABC, abstractmethod
 from typing import Any, Awaitable, Callable
 
 import mcp.types as types
+from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
 from .logging import _log
+from .volatile import mask
+
+
+class ToolCrashed(Exception):
+    """Un outil inprocess a planté (exception imprévue, que le SDK enveloppe en
+    `UnexpectedToolError`). `report` est la trace complète de la cause, déjà
+    masquée si l'upstream détient un secret volatil : elle va au journal du
+    proxy, jamais au modèle, qui ne doit lire ni secret ni chemin."""
+
+    def __init__(self, tool: str, report: str) -> None:
+        super().__init__(f"Outil '{tool}' : exception imprévue")
+        self.tool = tool
+        self.report = report
 
 
 class Upstream(ABC):
@@ -198,6 +213,10 @@ class InProcessUpstream(Upstream):
         self._env = env
         self._config = config
         self._server: Any = None
+        # Valeur du secret volatil qu'a reçue `_server` (lot AU), ou None. Gardée
+        # pour une seule raison : masquer la trace d'un plantage d'outil avant
+        # de la journaliser. L'instance la détient déjà, dans le même processus.
+        self._secret: str | None = None
         # Secret volatil (lot AU) : la clef que porte `config`, ou None. Posées
         # par build_upstreams() ; `volatile_error` écarte l'upstream au
         # démarrage (plusieurs clefs, marqueur mal formé).
@@ -281,15 +300,18 @@ class InProcessUpstream(Upstream):
         par `secret`), SANS l'adopter : synchrone, à appeler hors de la boucle
         d'événements (`asyncio.to_thread`) — un `build` qui s'authentifie
         auprès d'un annuaire gèlerait sinon le proxy entier. La copie résolue
-        n'est gardée nulle part ici."""
+        n'est pas gardée ici : `adopt` la reçoit avec l'instance qu'elle a
+        construite."""
         from .volatile import resolve
 
         return self._module.build(resolve(self._config, secret))
 
-    def adopt(self, server: Any) -> None:
-        """Fait de `server` l'instance servie. Un appel d'outil en vol a déjà
-        lu l'ancienne : il finit dessus."""
+    def adopt(self, server: Any, secret: str | None = None) -> None:
+        """Fait de `server` l'instance servie, construite avec `secret` (valeur
+        du secret volatil, None sans secret). Un appel d'outil en vol a déjà
+        lu l'ancienne, et sa valeur : il finit dessus, masqué par elle."""
         self._server = server
+        self._secret = secret
         self._warn_on_foreign_skills_extension()
         # Pas d'`initialize` sur ce chemin (on parle au MCPServer en direct,
         # sans transport) : les instructions se lisent sur l'objet, là où les
@@ -301,6 +323,7 @@ class InProcessUpstream(Upstream):
         attente. Ses `instructions` restent celles qu'on publiait, pour que le
         message système du client ne change pas."""
         self._server = None
+        self._secret = None
 
     async def stop(self) -> None:
         pass
@@ -319,14 +342,57 @@ class InProcessUpstream(Upstream):
         ]
 
     async def call_tool(
-        self, name: str, arguments: dict[str, Any]
-    ) -> types.CallToolResult:
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        request: tuple[Any, types.CallToolRequestParams] | None = None,
+    ) -> types.CallToolResult | types.InputRequiredResult:
+        # `request` : le contexte de la requête du CLIENT du proxy et ses
+        # paramètres (lot AY-2, relais MRTR). Sans lui, un outil qui élicite
+        # (`Resolve` + `Elicit[T]`) n'a ni session ni capacités à consulter et
+        # plante en « Error executing tool » nu (sonde S1c) ; avec lui, il rend
+        # un `InputRequiredResult` (ère moderne), ou envoie sa requête
+        # d'élicitation par la session du client en cours d'appel (legacy), et
+        # relit au rejeu `inputResponses`/`requestState`. Le `requestState`
+        # est scellé par le proxy (`RequestStateBoundary` de
+        # `build_proxy_server`), pas par l'upstream, dont le `Server` bas
+        # niveau est court-circuité.
+        #
         # API publique : rend un CallToolResult (contenu converti, `_meta` d'un
         # outil qui le pose — fetch_url de mcp_web —, données structurées),
-        # que le proxy laisse traverser tel quel. Une ToolError de l'outil
-        # remonte en exception, que handle_call_tool rend en isError ; une
-        # MCPError (REF_UNKNOWN) remonte telle quelle, et traverse.
-        return await self._server.call_tool(name, arguments)
+        # que le proxy laisse traverser tel quel. Une ToolError volontaire de
+        # l'outil remonte en exception, que handle_call_tool rend en isError,
+        # son texte intact ; une MCPError (REF_UNKNOWN) remonte telle quelle, et
+        # traverse. Un plantage (UnexpectedToolError, sous-classe de ToolError :
+        # testée d'abord) ne porte que « Error executing tool <nom> », la cause
+        # étant dans `__cause__` : sans ce relevé, elle n'apparaissait nulle
+        # part, le SDK ne la journalisant que dans son propre handler de
+        # requête, que le proxy contourne.
+        #
+        # Instance et valeur lues ensemble, avant toute suspension : un
+        # `adopt` pendant l'appel ne doit pas faire masquer la trace de
+        # l'ancienne instance avec la nouvelle valeur.
+        server, secret = self._server, self._secret
+        context = None
+        if request is not None:
+            from mcp.server.mcpserver.context import Context
+
+            ctx, params = request
+            # `subscriptions` : ce que `MCPServer.call_tool` pose lui-même sur
+            # le Context qu'il construit quand on ne lui en passe pas (attribut
+            # privé du SDK 2.x, lu sans garantie : absent, le Context s'en passe).
+            context = Context(
+                request_context=ctx,
+                mcp_server=server,
+                input_params=params,
+                subscriptions=getattr(server, "_subscriptions", None),
+            )
+        try:
+            return await server.call_tool(name, arguments, context)
+        except UnexpectedToolError as e:
+            cause = e.__cause__ or e
+            report = "".join(traceback.format_exception(cause))
+            raise ToolCrashed(name, mask(report, secret)) from None
 
     def _warn_on_foreign_skills_extension(self) -> None:
         """Signale une extension Skills que `find_skills_extension` ne reconnaît

@@ -4,6 +4,15 @@ Détail par serveur : outils exposés, contrats, variables d'environnement, déc
 de conception. Le proxy a son propre document (`docs/proxy.md`) ; l'auth OAuth aussi
 (`docs/auth.md`).
 
+Tout lancement autonome commence par `mcp_base.utf8_console()` : en tête de
+`MiaouMCPBase.main()`, et des `__main__` qui affichent avant lui (`mcp_local`,
+`mcp_web`, `mcp_secret_demo`). Sans `PYTHONUTF8`, une sortie qui n'est pas une
+console Windows (Git Bash, tube, fichier) est en cp1252 : les accents s'affichaient
+`�` dans un terminal UTF-8, et un caractère hors cp1252 (`→`) levait. Sous Windows,
+elle passe en UTF-8 (ce que `PYTHONUTF8=1` faisait) ; ailleurs, la locale reste et
+le caractère sort échappé. Le canal stdio de MCP n'en dépend pas (le SDK écrit dans
+`sys.stdout.buffer` par son propre enveloppeur UTF-8).
+
 
 ## Skills d'un serveur (`skills_dir`, extension Skills)
 
@@ -643,6 +652,1049 @@ passe : c'est précisément quand elle n'est pas lisible (lecture en `SECRET_REQ
 par `build(config)`. Pas de singleton `mcp` : un secret volatil exige `build(config)`. En autonome, le
 mot de passe vient de `MIAOU_SECRET_DEMO_PASSWORD` (login : `MIAOU_SECRET_DEMO_LOGIN`,
 défaut `demo`).
+
+## `servers/mcp_local/` — fichiers et dépôts git de l'ordinateur (port 8773)
+
+Lot AY (contrat d'AY-1 : `AY-1-spec.md` du dossier du lot, côté MIAOU). Donne au modèle
+les fichiers et les dépôts git de l'utilisateur, dans des dossiers choisis (**racines**)
+et nulle part ailleurs. Entrée `local` de `config.defaults.jsonc`, **désactivée** :
+l'activer, c'est accepter que le modèle lise tout ce que contiennent les racines, secrets
+compris (les `.env` ne sont pas interdits : un interdit par nom serait contournable,
+`.env.local`, `config/secrets.yml`, et donnerait une fausse impression de protection ;
+la frontière est le choix des racines). AY-1 = lecture ; AY-2 (contrat :
+`AY-2-spec.md`) = écritures `fs` sous le mode de la conversation, approuvées par
+élicitation, précédées d'un instantané ; AY-3 (contrat : `AY-3-spec.md`) = shell
+confiné (outil `bash`, famille `shell`) sous macOS (Seatbelt) et Linux (Landlock +
+seccomp), commit à hooks confiné ; AY-4 (contrat : `AY-4-spec.md`) = `bash` sous
+Windows, sans bac à sable : approbation, intégrité basse et Job Object.
+
+Package : `config.py` (validation), `paths.py` (garde), `gitrun.py` (lancement de git),
+`fsops.py` (outils `fs` en lecture), `gitops.py` (outils `git`), `modes.py` (mode
+effectif, grille, refus), `approval.py` (question, usage unique, patch du SDK),
+`fswrite.py` (écritures `fs`), `checkpoints.py` (instantanés, restauration, ménage),
+`sandbox.py` (politique d'une commande, détection), `sandbox_macos.py` (profil
+Seatbelt, refus observés), `sandbox_linux.py` (ruleset Landlock), `confine.py`
+(lanceur Linux, seccomp), `sandbox_windows.py` (lanceur Low IL + Job, étiquettes et leur
+inventaire, handles tenus), `shell.py` (outil `bash`, enveloppe du commit confiné),
+`skills/local/` (skill exigée). Pas de singleton `mcp` : sans racine, rien à servir ; `build(config)` seul.
+En autonome, racines dans `MIAOU_LOCAL_ROOTS` (séparées par `os.pathsep`, plafond `ask`) :
+`MIAOU_LOCAL_ROOTS=~/dev/projet uv run --directory servers python -m mcp_local`.
+Garde B3 en autonome (`_StandaloneGuard`, posé par `LocalServer._make_app`) : 403 à toute
+requête qui porte un `Origin` (ce serveur ne sert aucune page : un navigateur y vient
+forcément d'une page étrangère, `file://` compris), d'un pair non loopback ou d'un `Host`
+non loopback. MIAOU passe par le proxy (`/app/`) ; derrière lui, c'est
+`origin_guard.local_client` qui juge, puis l'appairage de MIAOU (`docs/proxy.md`). En
+autonome, pas d'appairage : le port d'écoute est fermé aux commandes sous macOS
+(`run_http` → `close_port`), pas ailleurs (Landlock ne ferme pas un port isolé quand le
+réseau est ouvert ; Windows n'a pas de bac à sable). Servi seul en HTTP, `local` ne fait
+donc que LIRE (`LocalServer.standalone`, posé par `_make_app`) : `_gate`, par où passent
+toutes les écritures `fs`, git et `bash` (même en `read-only`), lève
+`STANDALONE_READ_ONLY` ; `list`/`glob`/`grep`/`read` et les lectures git servent
+normalement [décidé, 2026-12-14]. En stdio, rien ne change : aucune commande ne
+joint le stdin d'un autre processus.
+
+Port fermé aux commandes (relecture A1) : `Shell.closed_ports` (posé par
+`LocalServer.close_port`, crochet `miaou_local_close_port` du proxy) → `Policy.closed_ports`
+→ profil Seatbelt `(deny network-outbound (remote ip "*:<port>"))` quand le réseau est
+ouvert (mesuré : `*:` couvre 127.0.0.1, ::1 et l'adresse du réseau, un autre port reste
+joignable). Windows : `sandbox_windows.peer_confined` (registre `_LIVE_JOBS` des Jobs des
+commandes en cours, PID du pair lu dans la table TCP — `GetExtendedTcpTable` —, puis
+`IsProcessInJob` ; sans commande en cours, rien n'est lu ; pair introuvable pendant une
+commande = refusé), crochet `miaou_local_peer_confined`.
+
+**Config** (bloc `config`, validée au démarrage, `LocalConfigError` sinon — le proxy
+retire alors l'upstream et démarre les autres) :
+
+- `roots` : liste de `{path, ceiling}`, au moins une. `path` absolu ou commençant par `~`
+  (`${VAR}` substitué par le proxy) ; relatif refusé (relatif à quelle couche ?). Résolu
+  par `realpath` au démarrage, introuvable = refus. `ceiling` : `read-only`, `ask`
+  (défaut), `accept-edits`, `sandboxed`, `unrestricted` — plafond du mode de la
+  conversation pour tout geste qui touche la racine (« Modes », ci-dessous).
+  Refusées : deux racines imbriquées (plafond ambigu), une racine dans le dossier du
+  proxy ou dans un magasin d'identifiants. Une racine qui CONTIENT le clone du proxy est
+  acceptée, le clone y restant interdit.
+- `families` : `fs`, `git` (vrais par défaut), `shell` (faux par défaut). Tout à
+  `false` : refus. git absent du PATH (ou `git_path` introuvable) : famille `git`
+  désactivée avec une ligne au démarrage, refus si aucune autre famille ne reste.
+  `shell` sans bac à sable (Linux sans Landlock ABI 4 ou hors x86_64, macOS sans
+  `sandbox-exec` ; Windows a un filet, AY-4) ou sans bash : famille désactivée avec sa cause
+  au démarrage et dans `status.shell_off` (E8 ; `status.sandbox.reason` ne porte que
+  l'absence du bac à sable, publiée même sans demande) ; refus si elle était seule.
+- `shell_path` : bash imposé (sinon `/opt/homebrew/bin/bash`, `/usr/local/bin/bash`,
+  `/bin/bash` sous macOS ; `/bin/bash` sous Linux ; sous Windows,
+  `<Git>\usr\bin\bash.exe`, `<Git>` = dossier du `git.exe` du PATH remonté de `cmd\`,
+  `bin\` ou `mingw64\bin\`, sinon `%ProgramFiles%\Git`).
+- `read_paths` : dossiers lisibles par le shell en plus des défauts (E5) ; refusés dans
+  un interdit.
+- `dangerous_modes` (booléen, vrai par défaut) : plafond global d'AY-a ; `false` ramène
+  `unrestricted` à `sandboxed`.
+- `checkpoint_days` (entier, 1 à 3 650, défaut 30) : âge au-delà duquel le ménage
+  supprime un instantané.
+- `deny` : chemins refusés en plus des interdits fixes, même dans une racine.
+- `git_path` : binaire git, absolu ou `~`, résolu ; refusé s'il est situé sous une racine
+  (relecture S1-2 : un relatif était validé contre le dossier du proxy mais exécuté depuis le
+  dépôt, donc dans une racine que le modèle écrit). Sans `git_path`, le `git` du PATH est
+  résolu (`realpath`, une entrée relative du PATH rendue absolue) et refusé pareil sous une
+  racine, au démarrage, avec un message qui dit de déclarer `git_path` (`config.find_git`,
+  seconde relecture n° 3 : shim de scoop sous un profil Windows servi, réécrit par une
+  commande Low puis exécuté en Medium par le `git_status` suivant).
+- Toute autre clé est refusée (faute de frappe).
+
+Plafonds en variables d'environnement : `MIAOU_LOCAL_READ_CAP` (20 000 caractères),
+`MIAOU_LOCAL_LIST_CAP` (500 entrées), `MIAOU_LOCAL_GREP_CAP` (200 correspondances).
+
+### Garde de chemins (`paths.PathGuard.resolve`)
+
+Appelée par TOUS les outils avant tout accès, y compris pour un chemin recopié d'une
+sortie précédente. Ordre : normalisation (`normalize_input`, pure, testée pour Windows
+sous tout OS), `realpath` (liens, jonctions, noms 8.3), appartenance à une racine par
+composantes (jamais un préfixe de chaîne), interdits. **Le jugement porte sur le chemin
+résolu.**
+
+- Normalisation : `~` développé (`~utilisateur` refusé). Windows : `/c/…` → `C:/…` (sans
+  quoi `realpath('/c/…')` rend `C:\c\…` en silence, sonde S4w-a), `/tmp` et `/tmp/…`
+  REFUSÉS (« /tmp est le dossier temporaire des commandes, hors des racines », F11 d'AY-4 :
+  dans une commande, Git Bash monte `/tmp` sur `TMP`, le dossier de travail de la
+  commande, mesuré M-d ; la traduction vers le `%TEMP%` du proxy jugeait un autre dossier
+  — prix : une racine sous `%TEMP%` ne s'adresse plus que par `C:/…`), `\\?\` retiré (avant et après `realpath`, qui le garde), UNC
+  refusé, `:` hors de la lettre de lecteur refusé (flux NTFS), autre chemin `/…` refusé
+  (racine Git Bash ou lecteur courant : ambigu).
+- Relatif : joint à la racine s'il n'y en a qu'une, refusé sinon (le refus liste les
+  racines).
+- Casse ignorée sous macOS et Windows (systèmes de fichiers par défaut), y compris pour
+  les interdits (`~/.SSH`), et jusque dans les outils git : le chemin passé à git est
+  pris par composantes sous le dépôt puis recasé sur le disque (`paths.rel_within`,
+  relecture S1-4 — `os.path.relpath` respectait la casse : `blame` d'un chemin saisi dans
+  une autre casse répondait « outside repository », et un `deny` dans une autre casse
+  faisait tomber toute lecture git du dépôt au lieu de l'exclure). Sous macOS, comparaison en Unicode NFC : APFS désigne le même
+  fichier en NFC et en NFD, et un interdit accentué se contournait par l'autre forme.
+- Refus en `ToolError`, avec le chemin REÇU et la raison ; jamais ce que désigne le
+  chemin résolu s'il est hors racine (un lien ne sert pas à sonder l'arborescence).
+
+**Interdits** (étage 1 d'AY-f, toujours actifs) : le clone du proxy (déduit de
+l'emplacement du package : `servers/mcp_local/../..`) ; les magasins d'identifiants
+(`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker/config.json`, `~/.config/gh`,
+`~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/Library/Keychains`) ;
+**l'intérieur de tout `.git`** pour les outils `fs` (`.git/config` peut porter une URL à
+jeton ; les outils `git` sont la seule voie) ; `deny`. **Limite** : un upstream inprocess
+ne connaît pas le chemin du fichier de config ; une config passée par `--config` hors du
+clone n'est donc pas couverte d'office, c'est à `deny` de la couvrir (le commentaire de
+l'entrée le dit). `state/` vit dans le clone (couvert), sauf pour une config ailleurs.
+Un interdit n'apparaît pas même par son NOM dans `list`/`glob`, ni sous un dossier dont le
+chemin résolu sort des racines (jonction Windows que git ou le parcours aurait traversée,
+`_drop_escaping`) ; `grep` juge chaque fichier sur son chemin résolu.
+
+### Outils `fs`
+
+I/O sous `asyncio.to_thread` ; nombres bornés en silence ; aucune exception de la
+bibliothèque standard ne fuit (refus et échecs en `ToolError`, `OSError` rendue en
+« accès disque en échec »).
+
+**Liste des fichiers** : dans un dépôt git, `git ls-files -z -c -o --exclude-standard`
+(le `.gitignore` appliqué par git lui-même) ; hors dépôt, avec `include_ignored`, ou pour
+un dossier lui-même ignoré (`check-ignore`, sans quoi `list` de `node_modules` dirait
+« vide »), parcours du disque, liens jamais suivis, borné à 100 000 fichiers.
+`.git` n'apparaît jamais ; les fichiers cachés, si (`.github`, `.env.example`). Un
+dossier sans fichier suivi ni non ignoré n'apparaît pas dans un dépôt (git ne liste
+que des fichiers).
+
+- `list(path, depth=1, include_ignored=false)` : une ligne par entrée — type (`f`, `d`,
+  `l`), date de modification ISO 8601 avec fuseau, taille, chemin absolu (`/` final
+  pour un dossier) —, dossiers d'abord à chaque niveau, `depth` de 1 à 5. Un lien qui
+  sort des racines est marqué `→ hors des racines`, sans sa cible. Plafond `LIST_CAP`,
+  avec le nombre d'entrées omises et comment réduire.
+- `glob(pattern, path, include_ignored)` : `**` (zéro ou plusieurs dossiers), `*`, `?`,
+  `[…]`/`[!…]`. **Motif sans `/` : comparé au nom du fichier à toute profondeur** (`*.py`
+  trouve `src/deep/b.py`) ; avec `/`, au chemin relatif à `path`. Même règle pour le
+  filtre de `grep`. Motif absolu ou à `\` refusé, plus de `GLOB_PATTERN_CAP` (1 024)
+  caractères aussi. Jugé par un AUTOMATE (`Matcher`, jetons + ensemble d'états, temps
+  linéaire), jamais par l'expression régulière de `glob_to_regex`, restée référence de
+  sémantique (test de propriété) : le motif vient du modèle et le parcours tourne dans le
+  processus du proxy, où `"*a"*10 + "b"` sur 40 caractères retournait en arrière 12 s
+  (relecture A7). Linéaire n'est pas borné (seconde relecture, n° 5 : `"**/"*340 + "x"`,
+  6,3 ms par chemin, des minutes sur 100 000 fichiers) : jokers voisins fusionnés quand
+  leur suite équivaut à un seul (`_merge_wildcards`, vérifié en propriété), au plus
+  `GLOB_WILDCARD_CAP` (32) jokers après fusion, et filtrage de `glob`/`grep` arrêté au-delà
+  de `GLOB_FILTER_BUDGET_S` (20 s) avec un refus qui dit quoi préciser (pire cas mesuré
+  sous le plafond : 2 ms par chemin de 200 caractères). Seule autre expression du modèle traitée en processus : la COMPILATION
+  du motif de `grep` (syntaxe), jamais sa recherche. Fichiers seulement, le plus récent
+  d'abord. `path` omis = toutes les racines, pour `glob` comme pour `grep` (les racines ne
+  s'imbriquent pas). Avec plusieurs racines, un refus « path requis » faisait boucler
+  deepseek : `glob` sans `path` rappelé à l'identique 16 à 20 fois (banc AY-2,
+  2026-12-12). `read` et les écritures suivent la même règle que tout chemin : absolu, ou
+relatif avec une racine unique (relecture S1 : la doc disait « toujours absolu »).
+- `grep(pattern, path, glob, fixed, ignore_case, context, include_ignored)` : `re` de
+  Python (décision P1 : un seul comportement, testé partout, sans dépendance ; ripgrep
+  en optimisation plus tard si la lenteur se mesure), sur la liste de fichiers ci-dessus.
+  `chemin:ligne:texte`, contexte en `chemin-ligne-texte` et groupes séparés par `--`
+  (forme de grep), lignes numérotées comme `read` les numérote : coupées au seul `\n`,
+  `\r` d'un CRLF retiré (relecture S1-3 : `splitlines()` coupait aussi sur `\f`, `\x85`,
+  `\u2028` ou un `\r` seul, et le numéro ne désignait plus la ligne de `read`). Binaires (octet nul dans les 8 premiers Kio) et fichiers de plus de
+  2 Mio ignorés et comptés ; ligne rendue sur 400 caractères au plus. Plafonds
+  `GREP_CAP` correspondances et `READ_CAP` caractères. La recherche tourne dans un
+  **sous-processus** (`grepcore.py`, bibliothèque standard seule, interpréteur de base en
+  `-I`), tué après `MIAOU_LOCAL_GREP_TIMEOUT_S` (20 s) : une regex à retour arrière
+  catastrophique (`(a+)+$`) garde le GIL, et sous `asyncio.to_thread` elle figeait la
+  boucle du proxy entier (relecture d'AY-1, vérifié). La syntaxe est validée avant, sans
+  processus.
+- `read(path, line_start, line_end)` : `N\t` en tête de chaque ligne (numéro qui ne fait
+  pas partie du fichier, la skill le dit). La plage déplace la fenêtre, ne lève pas
+  `READ_CAP` ; notice `reprendre à line_start=N`. Une ligne plus longue que le plafond
+  est coupée et dite. En-tête : chemin absolu, taille, nombre de lignes, **SHA-256 du
+  fichier entier** (le « lire avant d'écrire » d'AY-2 s'y adosse : `expected_sha256`). UTF-8 (BOM retiré et
+  dit), repli latin-1 dit, CRLF retiré et dit. Images png, jpeg, gif, webp de 2 Mio au
+  plus (reconnues aux octets) : bloc image après l'en-tête (décision P2) ; autre binaire
+  refusé avec type et taille. Fichier de plus de 32 Mio refusé (grep).
+
+### Outils `git`
+
+Lancement (`gitrun.run_git`) : rien de la config de l'utilisateur ne s'exécute —
+`-c core.fsmonitor=false -c core.pager=cat -c diff.external= -c core.hooksPath=<nul>
+-c core.quotePath=false -c color.ui=false -c log.showSignature=false
+-c status.submoduleSummary=false
+-c safe.bareRepository=explicit`, `--no-pager`,
+`--no-ext-diff --no-textconv` sur `diff`/`log -p`/`show`/`blame` ;
+`GIT_OPTIONAL_LOCKS=0` (un `status` ne réécrit pas l'index, testé), `GIT_TERMINAL_PROMPT=0`,
+`GIT_LITERAL_PATHSPECS=1` (sauf `check-ignore`, qui le refuse) ; environnement en liste
+blanche (`PATH`, `HOME`, variables système Windows, locale, `GIT_CONFIG_GLOBAL`/`NOSYSTEM`),
+aucune clef d'API du proxy ; 30 s, processus tué au-delà. **Filtres** : git n'a pas
+d'interrupteur global, et un `status` ou un `diff` lance le `clean`/`process` d'un fichier
+dont l'état a bougé ; chaque pilote configuré (`git config --get-regexp ^filter\.`, qui
+n'exécute rien) est neutralisé par `-c filter.<nom>.clean=` (et `smudge`, `process`,
+`required=false`), valeur vide = pas de filtre (mesuré) ; une lecture des filtres en échec
+(délai de 10 s, `OSError`) fait refuser la commande au lieu de la lancer sans eux (relecture
+S1-7). Prix : chez un utilisateur de
+git-lfs, un fichier LFS dont l'état a bougé se compare sur ses octets bruts (`status`
+peut le dire modifié). `core.hooksPath` pointe le
+périphérique nul plutôt qu'une valeur vide, qui se lirait comme un chemin relatif. Le
+pager n'est de toute façon jamais lancé hors TTY : sa neutralisation est une défense en
+profondeur, que les tests ne peuvent pas prouver isolément ; fsmonitor, textconv et
+`--no-ext-diff` le sont. Un échec de git se rend par sa CAUSE (`gitrun.cause`, relecture
+S2-6) : la première ligne `fatal:`, `error:` ou ` ! ` de stderr, sinon la dernière non vide —
+la première ligne était souvent de l'information (« Cloning into… », « To <url> »).
+
+- Dépôt : `rev-parse --show-toplevel` depuis `path` (n'importe quel chemin du dépôt,
+  déjà passé par la garde), puis la racine de travail repasse par la garde : **un dépôt
+  qui contient la racine est refusé**. `path` dans `.git` : refusé. **Seul un dépôt à
+  `.git`** (dossier, ou fichier d'un worktree ou d'un sous-module) est reconnu :
+  `safe.bareRepository=explicit` et la présence de `<racine de travail>/.git`, deux
+  défenses dont chacune suffit. Sans elles, le modèle écrivait dans une racine
+  `HEAD` + `config` + `objects/` + `refs/` (aucun composant `.git`, la garde laisse
+  passer), git y voyait un dépôt « bare », et l'instantané du `write` suivant
+  exécutait le `filter.<x>.clean` de ce `config` (relecture d'AY-2, vérifié). Depuis O1
+  d'AY-3, les écritures `fs` refusent en plus d'écrire dans un tel dossier ou d'en
+  compléter la forme (`paths.bare_repo_around`, `fswrite._no_bare_repo` : `HEAD` avec
+  `objects` et `refs`, ou avec `commondir`, casse ignorée, à tout étage entre la racine
+  et le fichier).
+- Révisions vérifiées (`rev-parse --verify --end-of-options <rev>^{commit}`) et passées
+  en empreinte complète ; une révision qui commence par `-` est refusée d'emblée.
+  `git_log` accepte une plage `a..b`/`a...b`, chaque bout vérifié.
+- `paths` : chaque chemin passe par la garde et doit être dans le dépôt ; pathspecs à
+  magie explicite (`:(literal[,icase])…`, `GIT_LITERAL_PATHSPECS` levé pour ces commandes).
+  **Tout interdit situé dans le dépôt est EXCLU** (`:(literal,exclude)…`) de `status`,
+  `diff`, `log` et `show` d'un commit : sans quoi le contenu committé d'un fichier que
+  `read` refuse sortait par la sortie git (dépôt de dotfiles qui suit `~/.ssh/config`,
+  `deny`, clone du proxy). `git_show` d'un fichier et `git_blame` passent par la garde.
+- Sorties plafonnées à `READ_CAP`, paginées par `line_start` sur le texte produit
+  (recalculé à chaque appel, déterministe pour un même état du dépôt).
+
+`git_status(path)` (porcelain v2 rendu lisible : branche, amont et écart, indexés,
+modifiés, en conflit, non suivis, opération en cours lue par `--git-path`, chemins
+absolus), `git_diff(path, staged, base, target, paths)` (en-tête « Dépôt : … (chemins
+du diff relatifs à ce dossier) » : le diff garde ses `a/`/`b/`, aucune réécriture de
+sortie), `git_log(path, max_count 1-200, rev, paths, patch)`, `git_show(path, rev,
+file)` (commit, ou contenu d'un fichier à une révision par `cat-file blob`, numéroté
+comme `read`, le chemin qu'il AURAIT jugé par la garde), `git_blame(path, line_start,
+line_end)` (hash court, date ISO, auteur, ligne). Sous-modules listés, pas parcourus.
+Un `paths`/`file` relatif se joint au DÉPÔT, pas à la racine (relecture S1-6 : le chemin
+recopié de la sortie d'un diff, dans un dépôt sous-dossier de la racine, était refusé
+« hors du dépôt »).
+
+### `instructions`, skill, extension
+
+`instructions` statiques (octets stables, R5) : racines en absolu avec leur plafond,
+règle du relatif, distinction avec les fichiers joints à MIAOU, refus à ne pas
+contourner, la skill MCP `local` nommée sans son URI. Le mode courant n'y figure pas.
+AY-2 y a ajouté, sans mesure **[à mesurer]** : « lisent et modifient », « Une écriture
+peut attendre l'approbation de l'utilisateur », et la liste des refus à ne pas contourner
+étendue à « lecture seule, refus de l'utilisateur » ; de même les descriptions des
+outils d'écriture.
+
+Formulation mesurée le 2026-12-11 dans MIAOU servi sous `/app/` (deepseek-v4.1-flash,
+gpt-oss-120b, qwen3.8-27b, glm-5.3-flash ; fichier joint, fichier du projet, homonymes ;
+banc Playwright `measure-local-instructions.mjs`, non versionné, du dépôt MIAOU). La
+seule distinction « les fichiers joints ne sont pas sur ce disque » ne suffisait pas à
+gpt-oss-120b : il cherchait « le fichier notes.md de mon projet » dans la bibliothèque
+de l'Espace (`miaou__files__list`) et concluait à son absence, 3 fois sur 3. D'où la
+phrase qui dit QUAND chercher ici (projet, dépôt, code, fichier nommé sans être joint) ;
+avec elle et la skill exigée (ci-dessous), gpt-oss trouve le fichier 10 fois sur 13,
+les trois autres modèles sans faute. Le quart restant de gpt-oss (droit à
+`files__list`, puis « joignez-le ») n'a cédé à aucune tournure : ni nommer les outils
+(« les outils `local` », comme `bench`, voir son commentaire — gardé pour la raison de
+structure), ni une description de `files__list` réécrite côté MIAOU (« des copies…, ni
+les fichiers de son ordinateur ») qui l'aggravait (4 sur 8, `files__list` appelé en
+premier 7 fois sur 8), ni la tête de description ci-dessous (6 sur 8) : limite du
+modèle, pas du texte. `TOOL_PREFIX` (« Sur l'ordinateur de l'utilisateur (ses
+projets, ses dépôts), dans les racines : », en tête des 9 descriptions) sert le
+premier usage : skill pas encore approuvée, gpt-oss se tourne vers `local` et demande
+l'approbation 4 fois sur 4, contre 2 sur 4 sans. Jamais « serveur local » dans un de
+ces textes : un essai de tête qui le disait a fait appeler `miaou__skills__read` avec
+`server: "local"` au lieu du nom de la carte. Quand le fichier est
+joint ET présent sur le disque sous le même nom, tous prennent la pièce jointe sans
+demander.
+
+Skill `local` **exigée** par tous les outils (`requires_skill="local"`, décision du
+2026-12-11) : facultative, elle était lue quand même par gpt-oss (2 fois sur 3), qui
+s'arrêtait sur l'approbation manquante ; exigée, le parcours est celui de toute skill
+gardée, et l'instruction la nomme comme une étape (« avant d'utiliser un outil
+`local` »). Premier usage, skill pas encore approuvée : le modèle doit le dire à
+l'utilisateur (qwen le fait ; gpt-oss aussi avec `TOOL_PREFIX`, voir plus haut).
+
+`miaou_local_status(mcp_server)` : fonction Python (pas un outil) que l'extension
+`miaou/local` du proxy appelle (`docs/proxy.md`, `docs/miaou-contract.md`) — racines,
+plafonds et `max_mode` (plafond borné par `dangerous_modes`, C9), familles,
+`dangerous_modes`, `sandbox` (`available`, `kind` `seatbelt`/`landlock`,
+`reports_denials`, `reason`, `unrestricted_wide` — vrai sous macOS seulement, E6 ; sous
+Windows en plus `fallback: "integrity-levels"` et `labeled`, AY-4), `shell_off`
+(cause d'une famille `shell` demandée puis désactivée, absent sinon), `modes` appliqués (les
+cinq, sans `unrestricted` si `dangerous_modes` est faux), état git de chaque racine
+(branche, sale, avance/retard ; `null` hors dépôt, dépôt au-dessus de la racine, ou
+au-delà de 2 s).
+
+### Modes (AY-2, `modes.py`)
+
+Le mode de la conversation arrive dans le `_meta` de `tools/call`, sous
+`"miaou/local": {"mode", "conversation", "grants"}` (C1, C5), posé par MIAOU ; lu par
+`call_meta(ctx)` sur le `Context` que le proxy transmet (relais MRTR,
+`docs/proxy.md`). **Mode effectif** = le plus restrictif du mode de la conversation,
+du plafond de chaque racine touchée (`move` en touche deux) et de `dangerous_modes`.
+Mode absent (`_meta` absent ou objet `miaou/local` sans `mode`) : REFUS de tout geste
+soumis au mode, avant tout calcul (`LocalServer._preflight`, en tête de chaque `gate_*`,
+appelle `call_meta`, qui lève `ABSENT_REFUSAL` ; avant la seconde relecture, n° 21, le
+plan — lecture, `git diff`, `write-tree` — était calculé d'abord ; relecture A2,
+amende C2 qui disait `ask` : `local` ne sert que MIAOU, qui envoie toujours le mode, et
+« absent = ask » faisait passer une conversation en lecture seule à « Demander » quand
+MIAOU perdait son statut) ; les lectures restent servies. Mode inconnu ou objet mal
+formé : `read-only` (C1). Grille (R4) :
+
+| mode | `fs` | git local | remote | `bash` |
+|---|---|---|---|---|
+| `read-only` | refusé | refusé | refusé | libre (rien n'y écrit) |
+| `ask` | approbation | approbation | approbation | approbation |
+| `accept-edits` | libre | approbation | approbation | approbation |
+| `sandboxed`, `unrestricted` | libre | libre | approbation | libre |
+
+Sous Windows (pas de bac à sable, AY-4 F2), la colonne `bash` devient : `read-only`
+refusé, `ask`, `accept-edits`, `sandboxed` approbation, `unrestricted` libre (« Shell
+sous Windows », plus bas).
+
+Un accord « toujours » (`grants: [{"tool": "git_commit"}]`, gardé par MIAOU) libère
+une opération git locale ; jamais `git_push` ni `git_clone`, ignorés. Pour `bash`
+(E3) : `{"tool": "bash", "command": "<exacte>", "cwd": "<absolu>"}`, comparé au
+caractère près, `cwd` résolu des deux côtés ; ou par préfixe (E13, `cmdwords.py`) :
+`{"tool": "bash", "prefix": [mots], "cwd": …}`, qui libère toute commande SIMPLE
+commençant par ces mots (`Shell.granted`, `cmdwords.matches`). Garde « commande
+simple » (`simple_words`), forme mesurée : refus sur les caractères BRUTS d'abord
+(`\n`, `\r`, `$`, backtick, partout, guillemets compris), puis `shlex(posix,
+punctuation_chars, whitespace_split)` avec `commenters = ""`, refus de tout
+mot-opérateur ; analyse qui échoue = pas de correspondance. `shlex` seul laisse passer
+quatre évasions (saut de ligne avalé, `#` en milieu de mot lu comme commentaire, `$( )`
+entre guillemets doubles, backtick collé) ; le test en propriété contre bash
+(`test_simple_command_guard_against_real_bash` : PATH réduit à des programmes témoins)
+le rejoue, et la garde naïve sur la même batterie doit échouer. Lanceurs génériques
+(option (a)) : `min_prefix` absorbe en boucle les affectations `X=1`, les lanceurs de
+`LAUNCHERS` (le plus long d'abord, premier mot par son nom de base, `python3.12` lu
+`python`), leurs arguments positionnels (`timeout`, `flock`, `chroot`, `taskset`, options
+absorbées AVANT l'argument — relecture S3-6 : `timeout -s KILL 10 curl` s'arrêtait sur
+`timeout -s KILL`) et, après un lanceur, chaque
+option avec le mot qui la suit s'il n'a pas de `=` et n'est ni un lanceur ni un programme
+à accord exact (arité inconnue : `uv run --with x` ne s'arrête pas sur `x`) ; le préfixe
+doit aller un mot plus loin. Lanceurs ajoutés par la relecture S3-7 : `source`, `.`,
+`builtin`, `setsid`, `unshare`, `ionice`. `EXACT_ONLY` (`find`, `su`, `eval`, `script`,
+`parallel`) : leurs arguments sont du code ou lancent un programme, pas de préfixe. Préfixe à mot contenant `*?[` refusé (développé contre le dossier en
+position de programme). Liste fermée, non exhaustive : elle borne la latitude d'un
+accord, le bac à sable confine. `parse_meta` ignore un préfixe non recevable
+(`valid_prefix`). L'accord porte
+`"network": "open"` s'il a été donné réseau ouvert : sans lui, il ne libère pas un appel
+au réseau EFFECTIF ouvert (`Shell.granted`) — la commande exacte ne fixe pas le code
+exécuté (`npm test` lit `package.json`, libre en `accept-edits`). Axe réseau (E9) :
+`"network": "open"` dans le même objet, effet sur `bash` (et un commit à hooks) en
+`ask`, `accept-edits`, `sandboxed` ; `unrestricted` l'a déjà ; ignoré en `read-only`
+et sous `dangerous_modes: false` (`modes.network_open`). Le serveur ne
+garde aucun accord. Refus (C4) : une phrase qui nomme le mode effectif et sa source
+(« la conversation est en lecture seule », « la racine X est plafonnée en lecture
+seule », mode inconnu cité), sans inviter à en changer (R5). L'identifiant de
+conversation devient un segment de ref : tel quel s'il est simple
+(`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`), sinon son empreinte (`h-…`) ; absent :
+`sans-conversation`.
+
+### Approbation (AY-2, `approval.py`)
+
+Chaque outil d'écriture porte un paramètre `approval: Annotated[ElicitationResult[…],
+Resolve(gate_…)]`, absent du schéma (`tools/list`) et que le client ne peut pas fournir
+(`extra="forbid"` de `mcp_base`). Le résolveur (`LocalServer._gate`) prépare le geste
+(`plan_*`, garde comprise), décide (`modes.decide`) : refus (`ToolError`), geste libre
+(`Gate`), ou question `Elicit`. Il re-tourne à chaque round : la question est recalculée
+depuis le disque, et un fichier changé entre deux rounds change la question, qui est
+reposée. Le corps de l'outil refait le plan (garde, empreinte) avant d'écrire.
+
+Question (C3) : énumération `decision` — `once`/`refuse` pour `fs` (pas d'accord
+« toujours » pour les fichiers, R2 : `accept-edits` en tient lieu), `once`/
+`conversation`/`refuse` pour une écriture git locale (AY-2 étape 2) ; `refuse` vaut un
+`decline`. Message autoportant pour un client générique (R9) : « Les outils `local`
+demandent l'autorisation… », opération, chemin absolu, taille et SHA-256 avant/après,
+diff unifié coupé à 4 000 caractères. Refus de l'humain (C4) : « Refusé par
+l'utilisateur : rien n'a été modifié. » (`decline`, `refuse`), « Approbation annulée… »
+(`cancel`).
+
+**Pas de `_meta` sur la question en 2026-07-28** (mesuré) : le modèle de fil du SDK
+(`mcp_types/_v2026_07_28`, `ElicitRequestFormParams`) n'a pas de `_meta` pour une
+élicitation embarquée dans `InputRequiredResult`, et l'ignore. Carte d'approbation de
+MIAOU (B1) : `_gate` pose dans le `_meta["miaou/local"]` de la question, à côté du nonce,
+`plan.meta()` + la carte du plan (`Plan.card()` pour `fs`, `GitPlan.card` rempli par
+chaque `plan_*`) + `mode` et `choices` ; le proxy la remonte dans le `_meta` du résultat
+(`docs/proxy.md`, champs : `docs/miaou-contract.md`). Déterministe : elle entre dans
+l'empreinte de la question, recalculée à chaque round (un champ variable ferait
+reposer la question sans fin).
+
+**Usage unique** (Q1). Le SDK lie le `requestState` aux arguments et l'expire (600 s),
+sans le consommer : un rejeu identique ré-exécutait l'outil (S1b). La question porte un
+nonce dans son `_meta` — retiré du fil, mais compris dans l'empreinte de la question
+rendue que le SDK calcule côté serveur et inscrit dans le state (`asked`). Registre
+`Nonces` : empreinte → nonce, en mémoire, 660 s. Au round qui répond, le résolveur
+retrouve le nonce par l'empreinte `asked` de l'état (déchiffré par le proxy), rend la
+même question (réponse prise) et retire le nonce. Un rejeu ne le retrouve pas, rend une
+question neuve, et le SDK jette la réponse rejouée : la question est reposée, rien ne
+s'exécute. Legacy : AUCUNE question (relecture A8) — une décision `ask` y est refusée
+(`LEGACY_ASK_REFUSED`) avant d'être posée ; les lectures et les gestes libres du mode
+restent servis. Motif : la question legacy est une requête en cours d'appel et le corps
+de l'outil recalculait son geste après la réponse (un commit fait pendant l'attente
+partait avec le push, un fichier indexé avec le commit).
+
+**Rien d'invisible dans une question** (relectures A4, A5). Diff, commande, message de
+commit, noms de fichiers et de branches passent par `visible.visible` avant d'entrer dans
+le message d'une question ou la carte : contrôles C0/C1 (sauf tabulation et saut de ligne
+dans un texte multiligne), marques de direction et isolats, largeur nulle, séparateurs
+Unicode, BOM, et (seconde relecture, n° 6) ce qui s'affiche vide ou se fond dans le mot
+voisin — U+00AD, U+034F, U+115F, U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2800, U+3164,
+U+FFA0, sélecteurs de variante (U+FE00-U+FE0F, U+E0100-U+E01EF), étiquettes
+(U+E0000-U+E007F) — deviennent une marque `⟨U+XXXX⟩`. Un émoji à sélecteur (❤️) se lit donc
+`❤⟨U+FE0F⟩`. MIAOU applique la même liste (`LOCAL_HIDDEN_RE`) à ce qu'il affiche. Les
+lignes d'un diff se coupent au seul `\n`, y compris celles que rend `git diff` (n° 1 : un
+`\x0c` ou un U+2028 recoupait une ligne ajoutée en fausse suppression).
+
+**Exécuté = approuvé** (relecture A8, 2026-07-28). Le corps d'un outil recalcule son
+geste après les résolveurs. Au round qui RÉPOND, `_gate` retient l'empreinte de ce que
+montre la question (`_fingerprint` : message et carte) sous l'objet `Context` de l'appel
+(le même pour résolveurs et corps ; ni hachable ni à référence faible : clef `id`, objet
+retenu, 256 au plus) ; le corps (`_check_approved`, fs, git et `bash`) la compare à
+celle de son propre plan et refuse s'il diffère (`CHANGED_SINCE_QUESTION`). Reste la
+fenêtre entre ce plan et l'exécution (quelques ms) ; `git_push` la ferme en poussant le
+sha montré. `git_commit` compare le CONTENU indexé, pas seulement les noms : l'arbre de
+l'index (`git write-tree`, objets seulement) est dans sa carte et son message (seconde
+relecture, n° 7 : un fichier de même nom ré-indexé après la question entrait dans le
+commit) ; l'index n'est pas figé pour autant entre le corps et `git commit`. Deux privés du SDK en dépendent, enveloppés ou appelés une fois :
+`resolve._render_request` (enveloppé par `approval.install()`, sans effet sur un
+`Elicit` ordinaire) et `resolve._request_digest` ; `test_sdk_private_render_and_digest_still_carry_the_meta`
+casse s'ils changent.
+
+### Écritures `fs` (AY-2, `fswrite.py`)
+
+Chaque geste : `plan_*` (garde, lecture, contenu final, diff, sans écrire), puis
+instantané (ci-dessous), puis `Plan.apply`, qui revérifie l'empreinte (ou l'absence)
+lue au plan juste avant d'écrire : l'instantané peut durer, et une sauvegarde de
+l'éditeur pendant ce temps n'est pas écrasée (« a changé entre-temps », « est apparu
+entre-temps »). **Lire avant d'écrire** (C6) : un fichier
+existant ne s'écrit ou ne s'édite qu'avec `expected_sha256`, l'empreinte de l'en-tête de
+`read` (préfixe `sha256:` toléré), refusé s'il a changé depuis — refus qui ne cite PAS
+le sha actuel (relecture S2-10 : le modèle le recopiait sans relire) ; rien n'est gardé côté
+serveur. Le résultat donne la nouvelle empreinte, pour enchaîner.
+
+- `write(path, content, expected_sha256=None)` : fichier entier en UTF-8, dossiers
+  parents créés ; `expected_sha256` requis si le fichier existe, refusé s'il n'existe pas.
+- `edit(path, old, new, expected_sha256)` : `old` exact et unique (zéro ou plusieurs
+  occurrences : refus qui le dit ; `12\t` de `read` recopié : refus qui le dit).
+  Conserve BOM, encodage (UTF-8, ou latin-1 si le fichier l'est, caractère hors latin-1
+  refusé) et CRLF d'un fichier qui n'a que des CRLF (`old`/`new` comparés en LF) ;
+  binaire refusé.
+- `move(source, target)` : un fichier ; cible existante refusée (même fichier à la casse
+  près accepté) ; parents créés ; `EXDEV` : copie puis suppression.
+- `delete(path)` : un fichier ; dossier refusé.
+- [choix] Écriture atomique (temporaire dans le même dossier, `os.replace`), mode
+  préservé, posé après le remplacement ; un fichier CRÉÉ prend le mode d'un `open`
+  ordinaire (`0666 & ~umask`, `NEW_FILE_MODE`, relecture S2-8 : il gardait le 0600 du
+  temporaire) ; fichier en lecture seule refusé sous tous les
+  OS (POSIX le remplacerait sans un mot, Windows refuse) ; caractère de substitution
+  isolé (`\ud800`, que le JSON de l'ère moderne laisse passer) refusé en clair ; un lien symbolique est suivi par `write`/`edit` (la garde juge sa cible),
+  refusé à `move`/`delete` ; contenu plafonné à 32 Mio.
+- `.git`, dossier du proxy, magasins d'identifiants, `deny` : refusés par la garde
+  (inchangée), comme en lecture.
+
+Résultat (C7) : texte court au modèle (« Créé/Remplacé/Modifié … — N octets,
+sha256:… », « Déplacé a → b », « Supprimé … »), et `_meta["miaou/local"]` =
+`{"diff", "checkpoint", "operation", "paths", "repositories", "mode"}` — diff unifié coupé à
+64 000 caractères, jeton d'instantané pour la restauration, dépôts instantanés (portée de la
+restauration, lue par MIAOU sans décoder le jeton), mode effectif sous lequel le geste a tourné
+(`_ran_under`, recalculé sur les racines du plan : la marque « tout accepté » de MIAOU).
+
+Le diff (relecture S2-9) : `difflib` est quadratique (20 000 lignes répétitives : 0,65 s,
+×4 par doublement) et tenait le GIL, au plan, donc à chaque round de la question et même
+pour un refus `read-only`. Il est calculé par `git diff --no-index --text --no-ext-diff
+--no-textconv -U3` (`fswrite._git_hunks`, par `run_git` : rien de la config de
+l'utilisateur ne s'exécute) sur deux fichiers temporaires, borné à `DIFF_TIMEOUT_S` (10 s) ;
+en-têtes `---`/`+++` réécrits au chemin, marque « pas de fin de ligne » de git traduite.
+Délai dépassé ou git en échec : note « (diff non calculé : …) », le geste reste
+approuvable sur ses tailles et empreintes. Sans git (familles `fs` et `git` sans
+exécutable), `difflib` jusqu'à `DIFFLIB_MAX_LINES` (5 000) lignes, note au-delà.
+
+### Écritures `git` (AY-2, `gitwrite.py`)
+
+Même découpage que `fs` : `plan_*` (vérifications, commande exacte, message, sans rien
+écrire), instantané du dépôt (sauf `git_init`, `git_switch`, `git_push`, `git_clone` :
+restaurer l'arbre ne défait ni un `init` ni un changement de branche, HEAD resterait
+sur l'autre ; leur `checkpoint` est `null`), puis exécution. Dépôt trouvé comme en lecture (racine de travail dans une racine, `.git`
+exigé). Famille « git local » (`git_init`, `git_add`, `git_commit`, `git_switch`,
+`git_restore`) : question `once`/`conversation`/`refuse`, accord « toujours » recevable.
+Famille « remote » (`git_push`, `git_clone`) : approbation dans TOUS les modes (sauf
+`read-only`, refusé), `once`/`refuse`, aucun accord.
+
+- `git_init(path)` : dossier existant, pas déjà la racine d'un dépôt (imbriqué : dit).
+- `git_add(path, paths)` : `paths` relatifs au dépôt ou absolus, chacun par la garde,
+  interdits exclus par pathspec ; la question liste les fichiers (`add --dry-run`). Un
+  lien symbolique s'indexe comme lien (git stocke sa cible en texte) : jugé sur son
+  dossier résolu et son propre nom, pas sur sa cible, fût-elle hors des racines.
+- `git_commit(path, message)` : ce qui est indexé (refus si rien, refus si un interdit
+  y est, indexé par l'utilisateur) ; la question cite branche (`symbolic-ref`, donc
+  aussi celle d'un dépôt sans commit), message (indenté sous « Message : », la ligne
+  « Commande » portant `<message ci-dessous>` : un message multi-lignes imiterait sinon
+  les lignes du serveur), fichiers (`diff --cached --name-status`) et les **hooks** qui
+  s'exécuteront : TOUT fichier du dossier `--git-path hooks` (donc `core.hooksPath`
+  compris), exécutable sous POSIX, sauf `*.sample` — un commit lance bien plus que
+  `pre-commit` (`reference-transaction` à chaque ref, `post-index-change`…) —, « sans
+  bac à sable », et dit si ce dossier est dans une racine (husky : code du hook
+  écrit possiblement dans la conversation). Hooks relus à l'exécution : changés depuis
+  la question = rien fait. `core.hooksPath` laissé à l'utilisateur (AY-i), et `diff.external=`
+  retiré aussi : les `-c` passent aux hooks par `GIT_CONFIG_PARAMETERS`, et une valeur vide y
+  fait mourir tout `git diff` ; un hook qui lit la diff indexée ne voyait rien et laissait
+  passer le commit (mesuré le 2026-12-12). 300 s. Échec :
+  la fin de la sortie de git (hooks compris : lint, tests), 4 000 caractères,
+  « [début coupé] » au-delà. Consigne de la skill `local` sur un refus de hook : corriger
+  seul un texte écrit pendant la conversation, mais montrer la sortie et demander avant de
+  toucher à un texte de l'utilisateur (déjà dans le fichier, ou dicté par lui). Mesurée le
+  2026-12-12 (banc de MIAOU, W8/W9) : avec l'ancienne « corriger, recommencer », les quatre
+  modèles réécrivaient la ligne de l'utilisateur pour passer le hook (8/8).
+  **R1** : `.git/config`, `hooks/`, `info/` (octets et mode ; un lien symbolique par
+  sa CIBLE, lien vers un dossier compris — relecture S2-2 : un hook de l'utilisateur en
+  lien repointé ou remplacé par un fichier était invisible ou dit remis à tort) et les
+  refs `refs/miaou/` relevés avant et après ; un écart est remis en l'état (lien recréé
+  vers sa cible d'avant) et rendu en refus (« commit X fait, mais … a modifié config,
+  hooks/… : remis en l'état ») ; ce qui ne se remet pas (non ordinaire ni lien,
+  illisible, échec d'écriture) est marqué « remise en l'état impossible » et le message
+  finit alors par « remis en l'état sauf ce qui est dit impossible ».
+- `git_switch(path, branch, create=False)` : `check-ref-format --branch`, `-` initial
+  refusé, au plan (avant toute question) ; `--no-guess` ; refus si la branche cible
+  change un interdit (`diff --name-only HEAD <branche>`).
+- `git_restore(path, paths, staged=False)` : la question montre le diff perdu (coupé à
+  4 000 caractères), « PERDUS » pour l'arbre de travail ; refus si rien à restaurer.
+- `git_push(path, remote=None, branch=None)` : remote parmi `git remote` (défaut : celui
+  de la branche suivie, lu dans `branch.<b>.remote` — relecture S2-12 : coupé au premier
+  `/` de `@{upstream}`, `team/fork` devenait `team` —, ou l'unique), branche locale existante (défaut : courante),
+  `push --no-follow-tags --recurse-submodules=no -- <remote> <sha>:refs/heads/b` (le
+  commit montré, lu au plan, pas la branche du moment : relecture A8 ; le suivi local
+  avance comme avec un push de branche),
+  jamais forcé, rien d'autre que la branche annoncée (`push.followTags` de
+  l'utilisateur enverrait sinon ses tags annotés) ; la question cite l'URL
+  sans identifiants (`mask_url`) et les commits envoyés. Hooks neutralisés (spec § 6 :
+  seuls ceux d'un commit tournent). 120 s.
+- `git_clone(url, path)` : URL `https://`, `http://`, `ssh://`, `git://` ou
+  `utilisateur@hôte:chemin` seulement (`hôte:chemin` sans utilisateur refusé : sous
+  Windows, `C:chemin` est local) (ni chemin local, ni `file://`, ni `ext::`, ni `-…`), cible absente ou dossier
+  vide dans une racine, `--no-recurse-submodules` ; la commande affichée et la question
+  masquent les identifiants de l'URL. 120 s.
+
+[choix] Filtres `clean`/`smudge` de l'utilisateur **gardés** pour add/commit/switch/
+restore/clone (les neutraliser committerait les octets bruts d'un fichier LFS, ou
+poserait des pointeurs dans l'arbre ; le modèle ne peut définir aucun pilote — même
+raisonnement que Q8). Push et clone reçoivent l'agent SSH (`SSH_AUTH_SOCK`,
+`GIT_SSH_COMMAND`…) ; `protocol.allow=never` sauf https/http/ssh/git, mais un protocole que la config
+de l'utilisateur autorise nommément (`protocol.file.allow`) le reste (mesuré : c'est son
+remote) ; l'URL d'un clone, elle, n'est jamais `file://`. **Hooks d'un commit** (E12) :
+là où le bac à sable existe, un commit qui lance des hooks tourne ENTIER dans le bac à
+sable du mode (`Shell.git_wrap`, posé dans `GitPlan.wrap` par `_grun`, passé à
+`run_git(wrap=…)`) : écriture limitée aux racines, réseau selon le mode et l'axe,
+dossier git et dossier commun du dépôt (`sandbox_inputs` : worktree lié, sous-module)
+écrivables pour ce seul processus — macOS : seulement `objects/` (hors `objects/info/`),
+`refs/` (hors `refs/miaou/`), `logs/` et les fichiers de premier niveau qu'un commit écrit
+(`index`, `HEAD`, `COMMIT_EDITMSG`…, et leurs `.lock`) ; Linux : tout le dossier, R1
+rattrape —, dossier des hooks lisible (un hook illisible serait sauté en silence par
+git), config globale de l'utilisateur remplacée par une COPIE FILTRÉE (O2,
+`gitwrite.filtered_global_config`) : `git config --global --list --includes -z` évalué
+dans le dépôt (`include`/`includeIf` résolus), sans les clés `http.*`, `credential.*`,
+`url.*`, `include*` ni celles dont le nom contient `pass`, `token`, `secret`, `auth` ou
+`cookie` [choix], écrite dans le `tmp/` du dossier de travail et passée en
+`GIT_CONFIG_GLOBAL` (supprimée après le commit) ; `~/.gitconfig` et ses `include`
+restent fermés (un hook en échec rendait sa sortie au modèle, jeton compris). Prix : un
+secret rangé sous un autre nom de clé passe. HOME et caches = dossier de travail de la conversation (pre-commit y
+réinstalle ses environnements, réseau coupé : il échoue tant qu'ils ne sont pas en
+cache). Il est alors libre en `sandboxed` et sous accord `git_commit`. Limite : une
+signature gpg/ssh du commit échoue (agent et `~/.gnupg` fermés). Sans bac à sable
+(Windows, E8), **B2** (validé le 2026-12-11) tient : un commit à hooks est TOUJOURS une
+question sauf en `unrestricted`, ni `sandboxed` ni un accord ne le libèrent, et la
+question n'offre que `once`/`refuse`. La carte porte `hooks_sandboxed`. Caractère nul dans un argument (message,
+branche) : refus lisible de `run_git`, pas un plantage. [choix] Instantané d'un dépôt = arbre de travail seulement :
+l'index (que `git_add`, `git_commit`, `git_restore --staged` changent) n'y est pas (S3-2).
+
+Résultat : texte court, `_meta["miaou/local"]` = `{"operation", "command", "repository",
+"checkpoint", "mode"}` (`command` : argv complet, URL masquée pour un clone ; `mode` comme
+pour les fichiers).
+
+### Instantanés (AY-2, `checkpoints.py`)
+
+Avant chaque écriture, dans le dépôt de chaque chemin touché (dépôt dont la racine de
+travail est dans une racine) : instantané de l'arbre ENTIER par index temporaire
+(`GIT_INDEX_FILE`, `read-tree HEAD`, `add -A`, `write-tree`, `commit-tree -p HEAD`,
+`update-ref refs/miaou/checkpoints/<conversation>/<n>` en création seule) — index,
+stash et HEAD de l'utilisateur intacts (testé à l'octet sur l'index). Filtres `clean`
+de l'utilisateur gardés (Q8), fsmonitor et hooks neutralisés, interdits exclus de
+`add -A`, identité fixe « MIAOU » (sans elle `commit-tree` échoue chez qui n'a pas de
+`user.name`). Dédoublonné : même arbre que le dernier instantané de la conversation =
+même ref. Hors dépôt, ou fichier **ignoré** par le dépôt (que l'instantané ne
+couvrirait pas ; jugé aussi pour un fichier à créer) : copie de l'état antérieur (absent compris) sous
+`<clone>/state/local/copies/<conversation>/<id>/` (`MIAOU_LOCAL_STATE_DIR` pour les
+tests), dossiers 0700 et fichier créé 0600 puis mis au mode de l'original (relecture
+S2-7 : la copie d'un `.env` 0600 restait 0644 trente jours ; sous Windows, ACL héritée
+de `state/`). Un instantané impossible fait refuser l'écriture (« rien n'a été modifié »).
+Un dépôt imbriqué non suivi SANS commit (un `git init` pas encore committé) faisait
+échouer `add -A` en entier (« does not have a commit checked out ») : après cet échec
+seulement, `_empty_nested` les relève (`ls-files -o` les rend en `chemin/`, HEAD
+vérifié dans chacun) et l'ajout est refait en les excluant ; un dépôt imbriqué n'entre
+de toute façon dans l'instantané que comme lien de commit.
+
+Jeton (C7) : `v1.` + base64url d'une liste `{"git", "ref"}` / `{"copy"}`, opaque pour
+MIAOU. `Checkpoints.restore(jeton)` le revalide entièrement (forme, ref sous
+`refs/miaou/checkpoints/`, copie sous le dossier des copies, dépôt dans une racine,
+chemins par la garde), prend d'abord un instantané de l'état présent (jeton `undo` :
+la restauration se défait), puis remet l'arbre : fichiers apparus depuis supprimés
+(hors `.git` et interdits), `read-tree` + `checkout-index -a -f` sur un index
+temporaire dont les interdits ont été retirés (un interdit SUIVI y était, venu de
+`read-tree HEAD`, et revenait à sa version committée, perdant sa valeur locale) ;
+ignorés non touchés (S3). Exposée à MIAOU par `miaou_local_restore(mcp_server, jeton)`,
+crochet que la méthode `miaou/local/restore` du proxy appelle (C10, `docs/proxy.md`) ;
+refusée (`RestoreRefused`) si un dépôt ou un fichier visé est sous une racine plafonnée
+en lecture seule. [choix]
+
+Ménage (R3) : au démarrage de `build()` puis toutes les 24 h (fil démon), refs et
+copies de plus de `checkpoint_days` supprimées ; au plus 200 instantanés (et 200
+copies) par conversation et par dépôt, les plus anciens d'abord. Dépôts concernés :
+ceux que le serveur a instantanés (`state/local/repos.json`).
+
+### Shell (AY-3, `shell.py`, `sandbox*.py`, `confine.py`)
+
+Outil `bash(command, cwd, timeout_s)` (E2) : `bash --noprofile --norc -c`, sans état
+d'un appel à l'autre, stdin fermé, nouveau groupe de processus tué entier à l'échéance
+ET quand bash rend la main (un `cmd &` oublié meurt ; un `setsid` survit, confiné).
+`cwd` jugé par la garde (relatif avec une racine unique ; absent = la racine unique,
+requis sinon). Délai 120 s par défaut, 600 s au plus, borné en silence. Sortie : code et
+durée en tête, `[stdout]` et `[stderr]` décodés en UTF-8 avec remplacement, plafond
+commun `READ_CAP` (moitié chacun quand les deux parlent), début et fin gardés, milieu
+coupé ; la notice dit de rediriger vers un fichier d'une racine puis `read`. La lecture
+des flux garde au plus 4 × `READ_CAP` octets en tête et en queue (rien n'est tenu en
+mémoire au-delà). Mode effectif jugé sur la racine du `cwd` ; le bac à sable n'ouvre en
+écriture, à une commande libre, que les racines où le shell serait libre à leur propre
+mode effectif, et à une commande approuvée que les racines non plafonnées `read-only`
+(relecture A3, « Racines écrivables » ci-dessous).
+
+Environnement en liste blanche (`Shell.env`) : PATH du proxy moins ses entrées dans le
+dossier du proxy (son `.venv`, illisible), `LANG`/`LC_*`, `TERM=dumb`, HOME/TMPDIR et
+caches (uv, go, npm, clang, `XDG_CACHE_HOME`, `PYTHONPYCACHEPREFIX`) dans le dossier de
+travail, `GIT_OPTIONAL_LOCKS=0` (un `git status` ne tente pas de réécrire l'index, refus
+journalisé sinon), `GIT_TERMINAL_PROMPT=0`, pagers à `cat` ; réseau coupé : `UV_OFFLINE`,
+`GOPROXY=off`, `npm_config_offline` pour échouer vite. Rien de l'environnement du proxy
+n'est TRANSMIS, aucun agent SSH ; mais il reste LISIBLE ailleurs (relecture S3-2) : sous
+macOS, `sysctl(KERN_PROCARGS2)` rend à une commande confinée l'environnement et la ligne
+de commande de tout processus non Apple de l'utilisateur, proxy compris (aucune règle
+Seatbelt ne le ferme, essayées : `process-info*`, `sysctl-read`, `sysctl*` ;
+`process-info-pidinfo` tue `sandbox-exec`) ; sous Linux, `/proc/<pid>/cmdline` reste
+lisible. Un secret du proxy (clef d'API, `${VAR}` de la config) se met donc dans
+`config.jsonc`, pas dans l'environnement ni sur la ligne de commande. Relancer le proxy à
+environnement purgé est un chantier à part. Dossier de travail : `<state>/work/<conversation>/{home,tmp,cache}`, 0700,
+`os.utime` à chaque commande, supprimé au-delà de `checkpoint_days` (`Shell.prune`, au
+démarrage).
+
+**Politique** (`sandbox.Policy`, commune) : lecture ÉTROITE (E5, mesurée sur la
+batterie de S2i/S2j) — système, racines, dossier de travail, dossiers d'outils
+(`tool_dirs` : entrées du PATH sous `$HOME` hors dossier du proxy, `~/.local/share/uv`,
+`~/.cargo`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, `~/.volta`, `~/.bun`, `~/.deno`,
+`~/.sdkman` s'ils existent, `read_paths`) ; fermés en lecture ET écriture dans tous les
+modes : dossier du proxy, magasins d'identifiants (ceux de `fs` plus les identifiants
+cargo/uv, `SANDBOX_EXTRA_CREDENTIALS`), `deny`. Aucun `.git` écrit (Q2/Q3) ; `git init`
+et toute écriture git passent par les outils `git_*`.
+
+**Lecture étroite : Linux seulement** (relecture S3-8, vérifié). Sous macOS, le profil ne
+ferme en lecture que `$HOME` (rouvert pour les racines, le dossier de travail et les
+outils) : le reste du disque reste lisible — `/private/tmp`, `/private/var/folders` (les
+dossiers `T` et `C` de la session, scratchs et caches d'autres programmes), `/Volumes`
+(disques externes, sauvegardes), `/Users/Shared` — et ce qu'une commande en lit est rendu
+au modèle. Linux n'accorde que système, racines, dossier de travail et outils. Décidé
+(2026-12-14) : fermer ces quatre-là sous macOS (hors dossiers de la session de la
+commande) dans un lot ultérieur ; d'ici là, la limite est celle-ci.
+
+Racines écrivables (relecture A3, AY-3-spec § 3 « au mode effectif ») : une commande
+LIBRE (sans question) n'écrit que dans les racines où le shell serait libre lui aussi, à
+LEUR mode effectif (mode de la conversation borné par leur plafond, `Shell._writable_roots`
+→ `ShellPlan.writable` → `_policy(only=)`) ; les autres sont en lecture seule pour elle,
+et le plan (carte, message) comme le résultat le disent. Avant, seul un plafond
+`read-only` fermait une racine : `cwd` dans B (`unrestricted`) écrivait sans question
+dans A (`ask`). Un accord « toujours » ne libère que la racine de son `cwd`. Une commande
+APPROUVÉE garde toutes les racines que leur plafond permet (l'humain a vu la commande).
+Sans bac à sable (Windows, étiquettes fixes), une commande qui serait libre devient une
+question dès qu'une autre racine écrivable n'y serait pas libre (`ShellPlan.ask_reason`,
+forcé par `_gate`). Même règle pour le commit à hooks confiné (`git_wrap(only=)`) : LIBRE
+(`sandboxed`, `unrestricted`, accord), son hook n'écrit que dans les racines où ce commit
+serait libre à leur mode effectif (`Shell.free_roots`, partagé avec `bash`) ; approuvé,
+toutes celles que le plafond permet. Rien ne le dit dans le résultat : un hook qui écrit
+ailleurs échoue, et sa sortie d'échec est rendue.
+
+Dossier personnel (S3-10) : celui que le bac à sable ferme vient de `$HOME` (`Shell.home`). Si `realpath($HOME)` n'est pas le `pw_dir` du compte (ou si l'uid n'a pas d'entrée), `sandbox.detect` rend le bac à sable indisponible (`home_mismatch`, motif qui nomme les deux) : famille `shell` tombée (E8), commit à hooks non confiné donc en question (B2). Fermer les deux dossiers aurait touché l'ordre du profil Seatbelt, les ancêtres et `tool_dirs`, calculés sur un seul [décidé, 2026-12-14]. Les tests qui leurrent `HOME` patchent `sandbox.account_home`.
+
+**macOS** (`sandbox_macos.profile`, `sandbox-exec -p`, ~8 ms) : `(allow default)`, `$HOME`
+refusé en lecture puis rouvert (racines, travail, outils ; `file-read-metadata` sur
+chaque ancêtre sous `$HOME`, sans quoi `realpath` échoue — mesuré avec uv ;
+`~/.CFUserTextEncoding`), `(deny file-write*)` puis racines écrivables, travail, quelques
+fichiers de `/dev` (`DEV_WRITABLE`, `/dev/fd`) ; terminaux des autres sessions
+(`/dev/ttys*`…) fermés en lecture et écriture ; signaux limités au bac à sable (ni le
+proxy ni un autre programme de l'utilisateur tués ou relancés) ; liste fermée (chaque
+identifiant ET la cible de son lien) ; regex `/\.git(/|$)` (casse d'APFS comprise) sauf le FICHIER `.git` d'un
+bucket du cache uv ; `(deny network*)`, ou réseau ouvert sans sockets unix hors
+`mDNSResponder` ; `(deny mach-lookup)` + liste blanche de 13 services (Q4 : ni
+LaunchServices, ni AppleEvents, ni trousseau — `open x.app` fermé ; ni cfprefsd, qui lit
+et écrit les préférences de toute application pour le compte du client — `(deny
+user-preference-write)` n'y fait rien, mesuré ; batterie de S2i/S2j inchangée sans
+lui). `unrestricted` = grand ouvert moins la liste (lecture et écriture partout, `.git`,
+liste fermée et racines fermées à cette commande exceptées — plafond `read-only`, ou,
+pour une commande libre, racine où le shell ne serait pas libre (relecture A3)).
+Refus observés (Q5, E7, `DenialWatcher`) : un `log stream` partagé, démarré avant la
+première commande (attente de son en-tête : un refus d'avant n'y serait pas), lignes
+attribuées par `getpgid` au groupe de la commande ; lignes d'un groupe pas encore
+inscrit gardées 5 s et reprises à l'inscription ; fin attendue par un refus sentinelle
+sur un fichier EXISTANT propre à l'attente (un chemin absent ne journalise rien :
+ENOENT passe avant le bac à sable). **Non exhaustif** : mesuré, le noyau perd parfois
+la moitié des refus d'une série, sans cause trouvée ; son silence ne prouve rien.
+Bénins (xcrun, caches Darwin, `~/Library`) comptés à part, non rendus.
+
+**Linux** (`sandbox_linux.build` + `confine.py`) : ruleset Landlock (ABI ≥ 4, noyau
+6.7, x86_64 seulement) construit par le serveur, appliqué par un lanceur neuf `python
+-I -S confine.py <fd> <réseau> -- bash…` (pas de `preexec_fn` dans un processus à fils ;
+~14 ms), qui pose `NO_NEW_PRIVS`, `landlock_restrict_self`, puis le filtre seccomp
+(`socket()` : `AF_INET`/`AF_INET6` en `SOCK_STREAM`, plus `SOCK_DGRAM` réseau ouvert ;
+protocole 0 ou TCP en flux, 0 ou UDP en datagramme — MPTCP et SCTP échapperaient au
+filtre TCP de Landlock ; tout autre domaine `EPERM`, `AF_UNIX` compris ; `setsid` et
+`setpgid` `EPERM` — aucun processus ne quitte le groupe tué en fin de commande, ni ne
+survit pour créer un dépôt après le parcours d'E10 ; `io_uring_setup` et x32 `EPERM` ;
+autre architecture tuée ; signaux (O3) : `kill`, `tgkill`, `rt_sigqueueinfo`,
+`rt_tgsigqueueinfo` vers le proxy, l'un de ses ancêtres (`protected_targets` : `/proc`
+remonté jusqu'au PID 1 COMPRIS — uv, `supervise.sh`, le terminal ; sous Docker, uv est le
+PID 1), l'un de leurs fils (`/proc/<pid>/task` : `kill` vers le TID d'un fil secondaire
+signale tout le processus ; liste relevée au lancement, un fil créé ensuite n'y est pas,
+et rien ne le ferme avant l'ABI 6), leur groupe ou `-1`
+`EPERM` — seccomp lit la cible, un entier (32 bits bas) — ; `tkill` (vise un fil, ceux du
+proxy compris) et `pidfd_send_signal` (un pidfd s'ouvre aussi par `/proc/<pid>`) `EPERM`
+en entier ; programme assemblé par étiquettes, `confine._assemble`), et
+`execv`. `/dev` accordé fichier par fichier (`DEV_FILES` : pas les pseudo-terminaux des
+autres sessions). Limite : les AUTRES programmes de l'utilisateur restent signalables
+avant l'ABI 6 de Landlock ; à l'ABI 6 (noyau 6.12), `LANDLOCK_SCOPE_SIGNAL` borne en plus
+les signaux au domaine — code NON mesuré (noyau du banc de mesure : 6.8). Landlock n'a pas d'interdit : un dossier qui contient
+un chemin fermé est DÉCOMPOSÉ (`_grant`) — chemin fermé sans aucun droit, ses ancêtres
+en `READ_DIR` seul (les NOMS dessous restent listables, jamais le contenu [choix]) ;
+`.git` (voie 2 de Q9) : ses ancêtres en lecture seule, ses frères en tous droits —
+prix : à la racine d'un dépôt, créer ou supprimer est refusé, réécrire sur place passe.
+Dépôts : voir « Dépôts sous les racines » plus bas ; un dépôt « bare » s'y ferme comme
+un `.git`. Après la commande, un `.git` APPARU (E10, `git init` ou gitfile écrit à la
+main, que Landlock ne sait pas empêcher) est supprimé et rendu en note et dans `blocked`
+(suppression par descripteurs `O_NOFOLLOW`, qui ne suit pas un dossier remplacé par un
+lien) ; fenêtre : il existe pendant la commande. TCP fermé par Landlock (aucun port accordé), ouvert avec
+l'axe réseau. `unrestricted` = `sandboxed` + réseau (E6 (b) : « tout sauf la liste » ne
+fermerait que les `.git` connus). Aucun refus observé (pas de journal sans root avant
+6.15) : `reports_denials` faux, pas de `blocked` hors E10.
+
+**Approbation** : même résolveur `_gate` ; question `once`/`conversation`/`refuse`
+(`ApproveCommand`) ; message autoportant (commande, dossier, bac à sable et réseau,
+portée de « défaire », avertissements) ; carte (E4) : `operation: "bash"`, `command`,
+`cwd`, `mode`, `sandbox: {kind, network}`, `warnings` (consultatifs : sudo, commande
+réseau, `.git`, chemin absolu hors racines et hors système — ils ne décident jamais),
+`checkpoint_scope`, `choices`, et `words`/`min_prefix` (E13) quand un préfixe est
+possible. Description de l'outil : la consigne D (E13) — sortie déjà coupée au milieu,
+pas de `| tail`, `| head`, `2>&1`, `>/dev/null` ni `echo $?` —, mesurée au banc
+(`measure-local-shell.mjs` de MIAOU) : divise par deux environ les suffixes parasites
+qui fragmentent les accords, sans les éteindre ; pas dans la skill `local`.
+Instantané (E11) : le dépôt du `cwd` seulement, hors `read-only` et hors racine plafonnée
+`read-only`. Résultat : `_meta["miaou/local"]` = `operation`, `command`, `cwd`, `mode`
+(effectif), `network` (`open`/`closed`), `exit_code` (`null` si tuée à l'échéance),
+`checkpoint`, `repositories`, et `blocked`
+(`{count, samples: [{operation, target}]}`, 5 au plus) seulement quand un refus est
+observé — jamais `count: 0` (E7).
+
+**Dépôts sous les racines** (`sandbox.prepare_scans`, `scan_repos`, les deux systèmes ;
+E10, O1) : avant chaque commande, parcours `scandir` des racines écrivables, sans
+descendre dans un dépôt ni suivre de lien, qui relève les `.git` et les dossiers de
+forme « bare » (`HEAD` avec `objects` et `refs`, ou avec `commondir` : `paths.bare_form`,
+casse ignorée, plus large que git — échoue fermé), chacun avec son identité
+(périphérique, inode, et date de naissance là où le système la donne : un inode réutilisé
+n'est pas le même dépôt). Un dépôt « bare » n'a pas de nom `.git` : la regex macOS et la
+voie 2 ne le voyaient pas, et son `config`/ses hooks (`pre-receive` d'un miroir
+`x.git`) s'exécutent chez l'utilisateur. Il est fermé en écriture (macOS : `(deny
+file-write* (subpath …))`, plus chaque dossier ancêtre jusqu'à la racine en `(deny
+file-write* (literal …))` — Seatbelt juge au chemin, et renommer un parent sortait le
+dépôt de son `subpath` ; y créer reste permis, le renommer ou en changer les droits non,
+mesuré ; Linux : voie 2, attachée aux inodes). La racine elle-même est parcourue :
+`git init --bare .` en fait un dépôt. Parcours borné à `SCAN_CAP` = 1 000 000
+entrées par racine (mesuré : ~0,6 ms par millier d'entrées, cache chaud, Mac et Linux,
+soit ~1,2 s par commande au plafond, parcours d'après compris) ; au-delà, la racine
+sort des racines écrivables pour la commande (dit au modèle) [choix, échoue fermé] ; de
+même si le parcours d'avant rencontre un dossier illisible (un dépôt pourrait s'y cacher,
+que la commande rouvrirait). Le parcours d'après, lui, rend lisible au serveur un dossier
+que la commande a fermé (`chmod 000`, `chflags uchg`), puis le relit : sinon le dépôt créé
+dessous lui échappait. Les dossiers de travail (`work_base`) ne sont parcourus ni avant ni
+après (`scan_repos(skip=…)`) : quand l'état du proxy est sous une racine (clone du proxy
+dans un dossier servi), un dépôt y est permis à la commande, et uv pose un `.git` vide
+dans son cache de sdists, défait à chaque `uv run` avant ce saut (mesuré, « dépôt
+défait » sur chaque commande).
+Après la commande, le même parcours (refait sans plafond s'il déborde) trouve les
+dépôts APPARUS, jugés à l'identité et non au chemin (un dossier parent renommé, permis
+sous macOS, déplace un dépôt sans en créer un : le juger au chemin le supprimait) : un
+`.git` est supprimé (Linux ; macOS ne le laisse pas créer), un « bare » perd `HEAD` et
+`commondir` (`neutralize_bare` : git ne le reconnaît plus, et le reste du dossier, qui
+peut porter des fichiers de l'utilisateur nommés `objects` ou `refs`, est gardé).
+Avant de défaire, chaque dossier traversé et chaque entrée supprimée sont rendus
+au serveur (`u+rwx`, et drapeaux `chflags` retirés sous macOS : `chmod 000`, `chmod 555`
+ou `chflags uchg` posés par la commande empêchaient de défaire), toujours par
+descripteurs, sans suivre de lien. Une entrée dont le `lstat` échoue a une identité
+propre à son chemin, jamais partagée. Note « Dépôt git créé par la commande, défait » et
+`blocked` (`git-dir-created`). Un lien symbolique d'une racine vers les dossiers de
+travail (où la commande peut créer un dépôt : un `cd` de l'utilisateur par ce lien le
+trouverait) est retiré, avec la note « Lien vers le dossier de travail retiré des
+racines » et `blocked` (`link-to-workdir`). Le même retour en arrière suit un commit à
+hooks confiné (`Shell.git_wrap`) : un hook peut créer un dépôt comme une commande. Parade
+recommandée à l'utilisateur, qui couvre aussi les dépôts piégés reçus d'ailleurs :
+`git config --global safe.bareRepository explicit` (git ne découvre plus de dépôt
+« bare » sans `--git-dir`). Limite : en `unrestricted` macOS, un dépôt « bare » HORS des
+racines n'est pas connu, donc pas fermé.
+
+**Survivants (macOS, relecture S3-3).** Un processus qui fait `setsid` (double `fork`,
+descripteurs fermés) survit à la commande : Linux le refuse (seccomp), Windows tue le
+Job, macOS n'a rien d'équivalent. Il agit APRÈS le parcours d'après ; la commande
+suivante le prenait pour un dépôt de l'utilisateur, fermé mais jamais neutralisé. Deux
+remparts. (1) Le profil refuse de CRÉER un nom `HEAD` ou `commondir` (casse ignorée, par
+classes `[Hh]…` : `sandbox_macos.BARE_NAMES`) sous une racine écrivable, hors du dossier
+de travail de la conversation (`require-not (subpath …)`) : création directe, `mkdir`,
+renommage, lien physique ou symbolique, `git init --bare` refusés (mesuré) ; un
+`ORIG_HEAD`, un `notHEAD`, un `HEAD` dans le dossier de travail restent permis, et le
+`.git` d'un commit confiné est rouvert plus bas (`GIT_FILES`). Sous macOS, un dépôt
+« bare » ne se crée donc plus du tout sous une racine : refus `file-write-create` dans
+`blocked` au lieu de « défait ». (2) Seatbelt juge le chemin renommé, pas son contenu :
+un dépôt construit dans le dossier de travail (permis) puis DÉPLACÉ sous une racine
+passait. Le serveur relève les identités des dépôts (`.git`, « bare ») du dossier de
+travail de la conversation à la fin de chaque commande (et de chaque commit à hooks
+confiné) et au début de la suivante (`Shell.note_work`, `sandbox.repo_identities`),
+par conversation, en mémoire seulement, sans rien oublier d'un relevé à l'autre (un
+dépôt déplacé n'est plus dans le dossier). Avant chaque commande, un dépôt d'une racine
+dont l'identité figure dans un relevé, de toute conversation, y a été déplacé : défait
+comme un dépôt apparu (`sandbox.moved_in`, `Shell.moved_from_work`), note « Dépôt git
+venu du dossier de travail sous une racine depuis la commande précédente, défait »,
+`blocked` `git-dir-created` (même genre pour MIAOU). Jamais un dépôt de l'utilisateur :
+il n'est pas passé par un dossier de travail (testé). Relevé et repérage sous macOS
+SEULEMENT (seconde relecture, n° 13) : ailleurs il n'y a pas de survivant, et ext4
+réutilise les inodes (mesuré : un dossier supprimé puis recréé reprend son
+inode 200 fois sur 200) — un `.git` de l'utilisateur qui reprenait l'inode d'un dépôt
+supprimé du dossier de travail était défait ; APFS ne réutilise pas d'inode, et
+l'identité y porte la date de naissance. Coût : un parcours du dossier de
+travail de plus, deux fois par commande (mesuré : 0,3 s sur un cache uv de 2,8 Gio). (3)
+Seconde relecture, n° 4 : un survivant qui ATTEND la fin de la commande pour construire
+puis déplacer n'était vu par aucun relevé. Les survivants sont désormais tués à la fin de
+la commande (et du commit à hooks confiné), avant le parcours d'après et le relevé : le
+profil refuse la lecture d'un fichier propre à la commande (`sandbox_macos.Mark`, sous
+`state/…/marks/`) et permet celle d'un témoin voisin ; `sandbox_check` désigne les
+processus sous CE profil (marque refusée ET témoin permis, même uid, démarrés après la
+marque), tués tour après tour jusqu'à un tour vide (`kill_marked`, `Shell.end_survivors`),
+avec une note au modèle. Le témoin n'est pas optionnel : un processus d'une autre
+application sous un profil `deny default` se voit refuser la marque aussi (sans témoin,
+~300 processus de la session tués, mesuré à nos dépens) ; un chemin absent répond
+« refusé » même hors bac à sable, d'où rien de tué si marque ou témoin manquent. Sous
+arm64, `sandbox_check` est variadique : ctypes y passe le chemin après cinq entiers de
+bourrage. Effet : un démon lancé par une commande (`nohup`, `setsid`, serveur de build)
+ne lui survit plus, comme sous Linux et Windows. Limite restante : un redémarrage du
+serveur pendant qu'un survivant tourne (sa marque est perdue) ; les remparts (1) et (2)
+tiennent toujours.
+
+### Shell sous Windows (AY-4, `sandbox_windows.py`)
+
+Pas de bac à sable (AppContainer ne démarre pas Git Bash ; un processus Low lit tout) :
+`status.sandbox.available` faux, `kind` null, `fallback: "integrity-levels"`, `reason`
+« Windows : pas de bac à sable ; chaque commande est approuvée, sauf en
+`unrestricted` et sous un accord « toujours », et n'écrit que dans les racines, les dossiers de travail et les dossiers que Windows laisse en intégrité basse ; lecture et réseau ouverts » (relecture S4-10 : « ne peut pas écrire hors des racines » était faux — `LocalLow` et `%TEMP%\Low` sont Low par défaut, non mesuré ici, et les dossiers de travail de toutes les conversations le sont). Ce qui tient lieu de filet, sous
+l'approbation :
+
+- **Grille** (F2, `modes._SHELL_NO_SANDBOX`, `decide(no_sandbox=True)`) : `read-only`
+  refusé (refus qui nomme le mode et la raison : rien n'empêcherait la commande
+  d'écrire ; vaut aussi pour une racine plafonnée `read-only`), `ask`, `accept-edits` et
+  `sandboxed` approuvés (`sandboxed` vaut `accept-edits`, AY-g), `unrestricted` libre.
+  Accords « toujours » exacts et par préfixe gardés (F3 (e)) ; sous Windows ils
+  exécutent sans question ce que le modèle écrit dans le projet, réseau et identifiants
+  compris — MIAOU l'écrit à côté du choix (AY-4b). Réseau toujours ouvert : la carte
+  et le `_meta` disent `network: "open"`, un accord donné réseau coupé ne vaut pas.
+  B2 inchangé : un commit à hooks reste une question hors `unrestricted`, hooks non
+  confinés (`runner` reste None ; le shell a son propre `Shell`).
+- **Lanceur** (§ 2, `Proc`) : Git Bash `<Git>\usr\bin\bash.exe` (pas `bin\bash.exe`,
+  qui relance le premier), `CreateProcessAsUserW` avec un jeton restreint étiqueté Low
+  (S-1-16-4096) — `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)` : seul
+  `SeChangeNotifyPrivilege` reste, même sous un proxy lancé élevé (relecture S4-4 ; les
+  groupes, Administrateurs compris, ne sont pas retirés) —, `CREATE_SUSPENDED`, tubes et `NUL` hérités par liste explicite
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), assignation au Job Object
+  (`KILL_ON_JOB_CLOSE`), puis `ResumeThread` : aucun descendant ne naît hors du Job
+  [choix : lancement suspendu plutôt que `JOB_LIST`, écart nul mesuré, M-a]. Dans TOUS
+  les modes, `unrestricted` compris (F2 (ii) : le code et le `state/` du proxy restent
+  protégés en écriture ; une commande qui écrit hors racine — `npm -g`, `uv tool
+  install`, `~/.gitconfig` — échoue, alors que sur Mac elle passe). Arrêt :
+  `TerminateJobObject` à l'échéance comme à la fin de bash, PUIS les tubes (fermer un
+  tube qu'un descendant tient bloque sous Windows). Échec du jeton, du Job ou de la
+  création : la commande est refusée, rien n'a tourné (le processus suspendu est tué
+  avant de reprendre), jamais de relance sans Job ni en Medium (F9). Environnement : la
+  liste blanche d'AY-3, plus les variables système que Git Bash, git et uv exigent
+  (`SystemRoot`, `ComSpec`, `PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
+  `ProgramFiles`…, les vrais dossiers : uv et git y LISENT leur config, l'écriture y est
+  refusée par le filet), `HOME`, `TMP`, `TEMP`, `TMPDIR` = dossier de travail (Git Bash y
+  monte `/tmp`), `usr\bin`, `mingw64\bin` et `cmd` de Git en tête du PATH. ~50-60 ms
+  par lancement (M-a). La commande passe par la variable `MIAOU_LOCAL_COMMAND`
+  (`bash -c 'export -n …; eval "$MIAOU_LOCAL_COMMAND"'`), jamais par la ligne de
+  commande : le runtime MSYS de Git Bash la redécoupe à sa façon (mesuré : apostrophes
+  avalées, `{a,b}` et `*` développés, `\\` réduit entre guillemets), et l'exécuté
+  différerait de l'approuvé. La variable n'est pas exportée aux programmes lancés.
+- **Copie privée de Git** (`PrivateGit`, essai réel du 2026-12-14) : le runtime MSYS
+  ouvre ou crée un répertoire d'objets GLOBAL nommé d'après son installation
+  (`\BaseNamedObjects\msys-2.0S5-<clef>`). Créé par un processus Medium — le Git Bash
+  ordinaire de l'utilisateur, `scripts/supervise.sh` compris —, il est fermé au Low :
+  un bash Low de la même installation meurt au démarrage (0xC0000142, stderr
+  `NtCreateDirectoryObject(...): 0xC0000022`), et ce pour TOUTE commande tant qu'un tel
+  programme tourne sur la machine, quelle que soit la session. Les mesures d'AY-4
+  passaient faute de Git Bash ouvert. Le serveur lance donc le bash d'une COPIE de
+  l'installation de Git (clef distincte, espace d'objets à elle, créé Low par la
+  première commande ; mesuré : code 0 pendant qu'un Git Bash Medium tourne). Copie
+  entière, `mingw64` compris, et non `usr` seul : git lance hooks et outils (`sh`,
+  `ssh`, `perl`) depuis sa propre installation [choix]. Environ 400 Mo, ~11 s, faite en
+  tâche de fond au démarrage, commande refusée pendant (« copie privée de Git en cours
+  de préparation ») ; sous `%LOCALAPPDATA%\miaou-local\git-low\<clef>` — lisible des
+  commandes (Low lit le Medium), pas écrivable —, partagée par les clones et les suites
+  de tests du compte, surchargeable par `MIAOU_LOCAL_GIT_COPY_DIR` [choix]. Clef =
+  empreinte de `usr\bin\msys-2.0.dll` ET de `mingw64\bin\git.exe` (relecture S4-7 :
+  une mise à jour de git seul gardait la clef) : une mise à jour de Git refait la copie.
+  Ménage : seules les copies FINIES d'autres clefs (nom de clef + marque) et les copies
+  partielles (`<clef>.partial-…`) de plus d'une heure sont effacées ; rien d'autre du
+  dossier n'est touché (relecture S4-5 : tout le reste partait, fichiers de
+  l'utilisateur compris sous un `MIAOU_LOCAL_GIT_COPY_DIR` à lui). Copie
+  préparée sous un nom propre au processus ET à l'instance (S4-8 : deux entrées `local`
+  du même proxy) puis renommée, marque `.miaou-complete`
+  écrite avant : une copie sans marque n'est jamais utilisée ; deux processus qui la
+  préparent ensemble gardent celle qui a fini la première. PATH : `usr\bin`,
+  `mingw64\bin` et `cmd` de la COPIE, et aucun dossier de l'installation d'origine (un
+  outil MSYS d'origine buterait sur le même objet). Copie en échec : bash d'origine, et
+  un démarrage bloqué est reconnu après coup (`msys_blocked` : code 0xC0000142 et ce
+  stderr) et rendu en refus qui dit la cause (`MSYS_BLOCKED`), jamais en code brut.
+  Non mesuré : session interactive (mesuré en SSH, où l'objet est le même, global).
+- **Étiquettes** (F5, `LabelBook`) : un processus Low n'écrit que dans un objet étiqueté
+  Low. Sont étiquetées Low `(OI)(CI)` les racines écrivables (plafond au-dessus de
+  `read-only`) quand la famille `shell` est active, et le dossier de TOUS les dossiers de
+  travail (`<state>/work`, Low explicite [choix : pas Untrusted, Git Bash n'y démarre pas
+  de toute façon, M-f]). **Modification DURABLE de l'arbre de l'utilisateur** : tout
+  processus Low du poste (navigateur en mode protégé, lecteur PDF) peut écrire dans une
+  racine étiquetée ; `status.sandbox.labeled` liste les racines étiquetées par le serveur
+  (pose finie ; une racine déjà Low avant nous n'y figure pas). Inventaire
+  `state/local/labels.json` (`roots` : `posing` / `done` / `removing` ; `medium` ; `work`),
+  écrit AVANT chaque pose et chaque retrait : un arrêt brutal laisse une entrée reprise au
+  démarrage suivant. Pose quand la racine apparaît dans la config avec la famille `shell`
+  et un plafond écrivable ; retrait au démarrage qui constate qu'elle en est sortie
+  (racine retirée, plafond passé à `read-only`, famille coupée — dossier de travail et
+  Medium posés sous elle compris ; entrée `local` désactivée ou retirée : le PROXY, au
+  démarrage, quand aucun serveur `local` n'a démarré, retire tout ce que l'inventaire dit
+  posé, `local_ext.release_orphan_labels` → `mcp_local.remove_orphan_labels`, relecture
+  S4-9) ; on ne retire que ce que l'inventaire dit posé par
+  nous ; une racine déjà Low avant nous n'est jamais touchée ; inventaire illisible : mis
+  de côté (`labels.json.bad-<date>`), rien retiré. Inventaire VERROUILLÉ (`labels.json.lock`,
+  `hold_inventory` : `msvcrt.locking`, `flock` ailleurs ; seconde relecture n° 12) par l'entrée
+  `local` qui l'utilise, tant que le processus vit, et par le ménage d'un proxy sans entrée
+  `local` le temps du ménage : un AUTRE proxy du même état (suite de tests, proxy de test
+  du même clone) ne retire plus les étiquettes du proxy en service ; s'il a lui-même une
+  entrée `local`, il ne pose rien et refuse toute commande (« étiquettes non gérées (…
+  autre proxy …) »). Deux entrées `local` d'un même proxy partagent toujours l'inventaire
+  (accepté, 2026-12-15). Pose et retrait en tâche de fond (~15 s
+  pour 100 000 fichiers, M-b) : le démarrage n'attend pas, `bash` est refusé dans la
+  racine pendant la pose (« étiquetage en cours »), et partout tant que le dossier de
+  travail n'est pas étiqueté. Une étiquette héritée disparaît au retrait (fichiers créés
+  par une commande compris, M-b) : aucun résidu. Dossiers protégés sous une racine
+  étiquetée — clone du proxy, `%APPDATA%`, `%LOCALAPPDATA%`, `~/.ssh`, `~/.gnupg`, et le
+  dossier d'état du serveur (`MIAOU_LOCAL_STATE_DIR` peut le placer hors du clone : une
+  commande réécrirait sinon `labels.json`) : Medium explicite (inscrit dans l'inventaire
+  avant la pose ; reposé AVANT chaque commande, pour un dossier apparu depuis le
+  démarrage ; un échec refuse TOUTE commande, une commande lancée dans une autre racine
+  pouvant écrire dans la sienne). Dossier protégé ABSENT sous une racine : créé vide puis
+  Medium, au démarrage et avant chaque commande (relecture S4-1 : créé par la commande, il
+  héritait la Low et gardait ce qu'elle y avait écrit — `~/.ssh/config` à `ProxyCommand` —,
+  le Medium n'étant posé qu'après elle) ; effet visible : un `~/.ssh` vide apparaît quand le
+  profil est une racine. `~/.ssh` et `~/.gnupg` par leur NOM et par leur CIBLE (S4-3) : un
+  lien (jonction, lien symbolique) reçoit le Medium sur lui-même, sans propagation —
+  `SetNamedSecurityInfoW` ne suit pas le lien, mesuré sur les deux le 2026-12-14 —, et le
+  handle ci-dessous l'empêche d'être retiré ou remplacé ; sa cible n'est étiquetée que si
+  elle est elle-même sous une racine. Cible illisible — jonction non approuvée en session
+  SSH, `realpath` lève WinError 448 (RedirectionTrust) — : le NOM seul est gardé
+  (`paths.realpath_or_name`, dans `windows_protected`, `default_denied` et
+  `closed_paths`) ; le serveur ne démarrait plus, alors qu'une commande ou un outil de la
+  même session ne peut pas davantage traverser la jonction (mesuré sous Windows le
+  2026-12-15). Puis le dossier de travail
+  repasse Low explicite (posé après, il l'emporte quand l'état du proxy est sous une
+  racine). Limite : plusieurs entrées `local` sous Windows partagent `state/local/` et
+  donc l'inventaire ; la sortie d'une racine d'une entrée est jugée sur les racines de
+  l'entrée qui démarre [choix, à revoir si le cas se présente].
+- **`.git` et dossiers protégés pendant la commande** (F5 (ii), F6 (b''),
+  `Shell.windows_protect`) : le parcours d'avant commande d'AY-3 (`prepare_scans`) relève
+  chaque `.git` (dossier ou fichier de worktree) et chaque dépôt « bare » sous les
+  racines écrivables (nom `.git` jugé sans égard à la casse : `.GIT` ouvre `.git` sur NTFS ; un
+  `.git` jonction ou lien refuse la commande : étiquette et handle fermeraient le lien
+  seul, pas la cible que git suit) ; chacun reçoit une étiquette Medium explicite (son contenu n'est plus
+  ni écrit, ni effacé, ni lié par un lien physique) ET est tenu par un handle du serveur
+  ouvert en lecture (`0x81` : un handle aux seuls attributs n'entre pas dans le contrôle de
+  partage) sans `FILE_SHARE_DELETE`, de même que chaque dossier protégé sous une racine
+  écrivable, jusqu'à la fin de la commande : ni lui ni aucun de ses ancêtres ne se
+  renomme (un Medium explicite seul ne fermait que le contenu : renommé depuis le parent
+  Low, `.git` remplacé par une copie piégée, M-b). Mesuré M-g : 0/9 attaques, git de
+  l'utilisateur non gêné, ~40 ms pour 1 000 dépôts. Tout échec de la pose ou du handle
+  refuse la commande. Racine au parcours coupé (`SCAN_CAP`, dossier illisible) : commande
+  refusée DANS cette racine avec la cause (« trop d'entrées ou dossier illisible ; les
+  dépôts git n'ont pas pu être tous protégés », F10) ; les autres racines restent
+  utilisables — limite : une commande lancée dans une autre racine peut écrire dans la
+  racine coupée, ses `.git` non tenus. Dépôt NEUF créé par la commande (`git init`,
+  « bare ») : supprimé après coup comme sous Linux (E10, `git-dir-created`), par chemins
+  (pas de `dir_fd` sous Windows) sans traverser de jonction ni de lien, la commande
+  morte, `HEAD`, `commondir`, `config` et `hooks` d'abord (si la suite échoue — arbre trop
+  profond, chemin trop long —, il ne reste pas un dépôt) ; **trou non fermé** : il existe pendant la commande, et un éditeur qui surveille
+  la racine (VS Code) peut y lancer `git status`, donc son `core.fsmonitor`, avant la fin.
+  Le filet protège des accidents, pas d'une commande délibérément hostile dans ce cas.
+  Une jonction est un lien pour le parcours (jamais traversée). **Limite non mesurée**
+  (relecture S4-2) : tout point d'analyse l'est aussi, y compris les fichiers et dossiers
+  « à la demande » de OneDrive (points d'analyse cloud, pas des liens) ; un `.git` sous un
+  tel dossier n'est alors ni trouvé, ni étiqueté, ni tenu. Faute d'un vrai OneDrive sur
+  le poste de test, rien n'est changé : ne pas servir comme racine un dossier synchronisé
+  par OneDrive (un fichier rapatrié garde-t-il son point d'analyse ? non mesuré).
+- **Textes** (F8) : instructions et description de `bash` en variante Windows (Git Bash,
+  approuvée selon le réglage, écriture limitée aux racines, aux dossiers de travail et aux
+  dossiers que Windows laisse en intégrité basse (S4-10), aucun dépôt modifiable,
+  réseau ouvert, `/c/…` et `C:/…` équivalents) ; rien ne dit au modèle que les
+  identifiants sont lisibles [choix] ; skill `local` neutre plus une puce Windows. Carte
+  et message de la question : `sandbox: {kind: null, network: "open", fallback:
+  "integrity-levels"}`, et la phrase « Aucun bac à sable : la commande a tes droits en
+  lecture, réseau compris ; elle n'écrit que dans les racines, les dossiers de travail et
+  les dossiers que Windows laisse en intégrité basse. » (S4-10)
+- **Tests** : `tests/test_local_windows.py`, purs partout ; chaque fermeture rejouée sous
+  Windows (sautées ailleurs). Sous SSH, `uv run` échoue sur les jonctions (artefact de la
+  session, R1) : vérifié en interactif.
 
 ## `servers/mcp_docs/` — extraction de documents (port 8771)
 

@@ -169,6 +169,16 @@ permissions `0600` posées **à la création** (`os.open`, pas un `chmod` après
 écriture interrompue laisserait sinon un fichier tronqué, ce qui coûterait une
 ré-autorisation manuelle de **tous** les upstreams.
 
+**Sous Windows, le mode 0600 ne protège rien.** `os.open` n'y règle que l'attribut
+lecture seule ; le fichier hérite de l'ACL de son dossier. Mesuré le 2026-12-11
+(Windows 11, compte standard) : sous le profil de l'utilisateur, l'héritage limite
+l'accès au compte, à SYSTEM et aux administrateurs ; dans un dossier créé sous `C:\`,
+`state/tokens.json` hérite de `Users:(RX)` et `Authenticated Users:(M)` — tout compte du
+poste le lit et le modifie. Même constat pour le `config.json` réécrit par
+`--migrate-config`, sa `.bak`, et un ancien `<config>-tokens.json` déplacé dans `state/`.
+Le proxy ne pose pas d'ACL propre : sous Windows, l'installer sous le profil de
+l'utilisateur qui le lance. `tests/secret_mode.py` énonce ce constat.
+
 **`expires_in` est une durée, pas une date** — la relire telle quelle après un
 redémarrage la ferait courir à nouveau depuis maintenant. Le stockage persiste
 donc l'instant absolu (`expires_at`) et recalcule la durée restante au

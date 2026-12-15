@@ -12,6 +12,7 @@ de MIAOU : connexion, invocation d'outils, rendu des résultats non-text.
 | `servers/mcp_weather.py` | 8767 | Météo réelle via wttr.in (resource JSON) |
 | `servers/mcp_web/` | 8768 | Téléchargement d'URL (HTML→texte, text/* et JSON/XML, binaire base64) et recherche web/images multi-moteurs (Brave → Ollama → DuckDuckGo, ordre configurable), package |
 | `servers/mcp_secret_demo.py` | 8772 | Démonstration des secrets volatils : un mot de passe saisi dans MIAOU, testé au démarrage ([détail](#mot-de-passe-saisi-dans-miaou-secret-volatil)) |
+| `servers/mcp_local/` | 8773 | Fichiers, dépôts git et commandes de l'ordinateur, dans des dossiers choisis ; écritures sous le mode de la conversation choisi dans MIAOU — **désactivé par défaut** ([détail](#fichiers-et-dépôts-git-de-lordinateur-serveur-local)) |
 | `servers/mcp_docs/` | 8771 | Extraction PDF/Office/Zip, paginée, sessions par conversation — **obsolète, désactivé par défaut** ([pourquoi](#mcp_docs--obsolète-mais-conservé-pour-le-hors-connexion)) |
 | `mcp_proxy/` | configurable | Proxy qui agrège les serveurs ci-dessus, leurs outils et leurs skills (extension Skills de MCP) |
 
@@ -65,6 +66,7 @@ MIAOU_SECRET_DEMO_PASSWORD=miaou uv run servers/mcp_secret_demo.py  # HTTP 127.0
 # mcp_web et mcp_docs sont des packages (pas des scripts plats) — lancement différent :
 uv run --directory servers python -m mcp_web  # HTTP 127.0.0.1:8768
 uv run --directory servers python -m mcp_docs # HTTP 127.0.0.1:8771
+MIAOU_LOCAL_ROOTS=~/dev/projet uv run --directory servers python -m mcp_local  # HTTP 127.0.0.1:8773, lecture seule (écritures : via le proxy)
 
 uv run servers/mcp_bench.py --transport stdio # mode stdio
 ```
@@ -389,6 +391,64 @@ qui attend `miaou`), à réactiver dans `config.jsonc` par
 contrat avec le client : `docs/miaou-contract.md` ; serveur qui s'en sert :
 `docs/servers.md`.
 
+### Fichiers et dépôts git de l'ordinateur (serveur `local`)
+
+Le serveur `mcp_local` donne au modèle les fichiers et les dépôts git de dossiers
+choisis, les **racines**, et de rien d'autre. Il est **désactivé par défaut** : l'activer,
+c'est accepter que le modèle lise tout ce que les racines contiennent, secrets compris
+(`.env`…) — la frontière est le choix des racines, pas une liste de noms interdits.
+
+```json
+"local": {
+  "disabled": false,
+  "config": {
+    "roots": [ { "path": "~/dev/mon-projet", "ceiling": "accept-edits" } ],
+    "families": { "fs": true, "git": true, "shell": false }
+  }
+}
+```
+
+La lecture (`list`, `glob`, `grep`, `read`, `git_status`, `git_diff`, `git_log`,
+`git_show`, `git_blame`) n'exécute rien de la config git du dépôt. Les écritures (`write`,
+`edit`, `move`, `delete`, `git_add`, `git_commit`, `git_switch`…) obéissent au **mode de la
+conversation**, choisi dans MIAOU de « Lecture seule » à « Tout accepter » ; un geste que
+le mode ne couvre pas est soumis à l'utilisateur par une question (élicitation MCP, que le
+proxy relaie), et `git_push` et `git_clone` le sont toujours. `ceiling` plafonne le mode
+pour une racine, `"dangerous_modes": false` retire « Tout accepter » et l'accès réseau des
+commandes. Une écriture de fichier ou un commit est précédé d'un instantané de ce qu'il
+touche, une commande d'un instantané du dépôt git de son dossier de travail s'il y en a un
+(rien d'autre : un fichier hors de ce dépôt ou ignoré n'est pas couvert) : MIAOU le défait
+depuis sa trace. Une commande lancée sans question n'écrit que dans les racines où elle
+l'aurait été ; les autres restent en lecture seule pour elle.
+
+La famille `shell` (outil `bash`, désactivée par défaut) lance des commandes dans les
+racines. Sous macOS (Seatbelt) et Linux x86_64 à noyau 6.7 ou plus (Landlock et seccomp),
+elles tournent dans un **bac à sable** : écriture limitée aux racines et à un dossier de
+travail par conversation, aucun magasin d'identifiants connu lisible (`~/.ssh`,
+`~/.aws`…), pas de réseau sauf ouverture dans MIAOU. L'environnement et la ligne de
+commande du proxy restent lisibles d'une commande : un secret du proxy se met dans
+`config.jsonc`, pas dans une variable d'environnement. Sous **Windows, il n'y a pas de bac à sable** : une commande lit tout ce que
+l'utilisateur peut lire et le réseau reste ouvert ; seule l'écriture est bornée (intégrité
+basse et Job Object) aux racines, aux dossiers de travail et aux dossiers que Windows laisse
+en intégrité basse (`LocalLow`, `%TEMP%\Low`) ; « Lecture seule » n'en lance aucune, et chaque
+commande est approuvée sauf en « Tout accepter » ou sous un accord « toujours ». Ce filet a trois effets durables sur la
+machine : les racines sont marquées en intégrité basse (marque retirée quand une racine
+sort de la config) ; quand le profil est sous une racine, `~/.ssh` et `~/.gnupg` sont
+créés vides s'ils manquent, pour rester en intégrité moyenne ; et une copie privée de Git
+(~400 Mo) est faite sous `%LOCALAPPDATA%\miaou-local\git-low`, Git Bash ne pouvant pas
+démarrer en intégrité basse quand un Git Bash ordinaire tourne déjà. Git pour Windows est
+requis.
+
+Le serveur ne sert que MIAOU servi par le proxy (`/app/`, clé `miaou_dist`), **appairé** :
+au démarrage, le proxy écrit un code dans son journal, que MIAOU demande une fois et
+échange contre une clef durable, posée ensuite sur chaque requête. Sans cette clef, rien
+ne passe : ni une page web, ni MIAOU ouvert en `file://`, ni un programme de la machine
+(une commande `bash` en est un). Seul, il se lance avec ses racines dans
+`MIAOU_LOCAL_ROOTS`, sans aucun accès navigateur ; en HTTP, faute d'appairage, il ne fait
+alors que lire. Toutes les clés (`deny`, `read_paths`, `shell_path`, `git_path`,
+`checkpoint_days`) : commentaire de l'entrée dans `config.defaults.jsonc` ; détail :
+`docs/servers.md` ; contrat avec le client : `docs/miaou-contract.md`.
+
 ### Exiger une autorisation OAuth (clé `auth`)
 
 Absente par défaut : le proxy ne demande alors aucun jeton, exactement comme avant.
@@ -586,10 +646,11 @@ miaou-mcp-servers/
 │   ├── app.py            # application Starlette
 │   ├── webapp.py         # MIAOU servi sous /app/ (clé miaou_dist)
 │   ├── llm_relay.py      # relais vers des API de LLM sous /llm/<slug> (clé llm)
-│   ├── origin_guard.py   # garde « MIAOU servi ici, sur loopback » (relais LLM, secrets volatils)
+│   ├── origin_guard.py   # gardes d'origine : MIAOU servi ici, sur loopback (relais LLM, secrets volatils, serveur local)
 │   ├── selfupdate.py     # mise à jour par lui-même : état git du clone, fast-forward
 │   ├── updater.py        # extension miaou/self-update (état, application)
 │   ├── lifecycle.py      # extension miaou/lifecycle (config modifiée, redémarrage à la demande)
+│   ├── local_ext.py      # extension miaou/local (état du serveur local, restauration d'un instantané)
 │   ├── volatile.py       # secrets volatils : marqueurs {"volatile": clef} de la config
 │   ├── volatile_store.py # extension miaou/volatile-secrets (saisie, validation, oubli)
 │   └── entry.py          # CLI, main(), serve_http (SIGUSR1 ou sortie en 43 supervisé, 42 après mise à jour)
@@ -603,6 +664,7 @@ miaou-mcp-servers/
 │   ├── mcp_weather.py    # météo wttr.in (port 8767)
 │   ├── mcp_web/          # fetch URL et recherche multi-moteurs (port 8768), package
 │   ├── mcp_secret_demo.py # démonstration des secrets volatils (port 8772)
+│   ├── mcp_local/        # fichiers, dépôts git et commandes de l'ordinateur (port 8773), package
 │   ├── skills/           # skills des serveurs mono-fichier (bench)
 │   └── mcp_docs/         # extraction PDF/Office/Zip (port 8771), package — obsolète
 ├── docs/                 # documentation par domaine, pour qui modifie le code
@@ -644,6 +706,18 @@ miaou-mcp-servers/
 │   ├── test_proxy_configwatch.py    # config modifiée depuis le démarrage, validation partagée
 │   ├── test_proxy_lifecycle.py      # extension miaou/lifecycle, relance réelle sous supervise.sh
 │   ├── test_secret_demo.py          # serveur de démonstration des secrets volatils
+│   ├── test_local_paths.py          # serveur local : garde de chemins
+│   ├── test_local_fs.py             # serveur local : outils fichiers en lecture
+│   ├── test_local_git.py            # serveur local : outils git en lecture
+│   ├── test_local_write.py          # serveur local : écritures de fichiers, modes, approbation, instantanés
+│   ├── test_local_gitwrite.py       # serveur local : écritures git, hooks, restauration
+│   ├── test_local_shell.py          # serveur local : outil bash et bac à sable (macOS, Linux)
+│   ├── test_local_windows.py        # serveur local : bash sous Windows (intégrité basse, Job Object)
+│   ├── test_proxy_local.py          # serveur local derrière le proxy, extension miaou/local
+│   ├── test_proxy_mrtr.py           # question d'un outil (élicitation) relayée par le proxy
+│   ├── elicit_fixture_server.py     # upstream inprocess qui pose des questions (non collecté)
+│   ├── procs.py                     # processus de test portables POSIX/Windows (non collecté)
+│   ├── secret_mode.py               # protection d'un fichier secret selon l'OS (non collecté)
 │   ├── test_dev_auth_server.py      # serveur d'autorisation de développement
 │   ├── live_call.py      # appel manuel d'un outil sur un serveur lancé (non collecté)
 │   ├── live_auth_probe.py      # ce qu'un upstream répond sans jeton (non collecté)
@@ -664,10 +738,21 @@ du projet, lancement, conventions, et un index des domaines détaillés de `docs
 ## Sécurité
 
 CORS ouvert, usage local uniquement. En production, placer derrière un reverse proxy
-(Caddy, nginx) avec authentification côté serveur.
+(Caddy, nginx) avec authentification côté serveur, sauf un proxy qui sert `local` : celui-là
+s'ouvre directement en loopback, jamais derrière un reverse proxy de la même machine (qui
+ferait passer un client du réseau pour un programme local).
 
 Le relais LLM et les secrets volatils sont les deux surfaces gardées par l'origine :
-elles ne répondent qu'à MIAOU servi par le proxy lui-même, sur loopback.
+elles ne répondent qu'à MIAOU servi par le proxy lui-même, sur loopback. Les outils du
+serveur `local` ont une garde voisine (loopback seulement, aucune autre origine que le
+proxy lui-même), puis exigent la clef d'appairage de MIAOU : un programme de la machine
+sans `Origin` passe la première, pas la seconde.
+
+Le serveur `local` est le seul qui agit sur l'ordinateur. Il est désactivé par défaut,
+ses écritures obéissent au mode de la conversation et ses gestes distants (push, clone)
+sont toujours approuvés. Ses commandes sont confinées par le système sous macOS et Linux ;
+sous Windows, elles ne le sont qu'en écriture, et lisent donc identifiants et fichiers de
+l'utilisateur hors des racines — d'où une approbation par commande hors « Tout accepter ».
 
 Le proxy sait exiger une **autorisation OAuth 2.1** de ses clients (clé `auth` de
 `config.jsonc`, désactivée par défaut) : sans jeton valide, il répond 401 en indiquant

@@ -137,10 +137,18 @@ mcp_proxy/ (paquet, à la racine du projet)
 │                  miaou/update/status et miaou/update/apply ; restartable()
 ├── lifecycle.py   extension miaou/lifecycle (lot AV) : ProcessIdentity, Lifecycle,
 │                  miaou/lifecycle/status et miaou/lifecycle/restart
+├── local_ext.py   extension miaou/local (lot AY) : LocalStatus, miaou/local/status,
+│                  état des serveurs `local` agrégé par nom d'upstream ;
+│                  miaou/local/restore sous garde d'origine (AY-2) ;
+│                  guard_local_client des outils local__* (B3)
 ├── configwatch.py lot AV : prepare_config(), la séquence de main() rejouée pour
 │                  valider une config modifiée ; fingerprint(), changed_paths(),
 │                  probe_bind(), ConfigWatch.check()
-└── entry.py       main() — CLI ; serve_http() : uvicorn + redémarrage sur SIGUSR1
+└── entry.py       main() — CLI, qui commence par utf8_console() de mcp_base : sans
+                   PYTHONUTF8, une sortie qui n'est pas une console Windows (Git Bash,
+                   tube, fichier) est en cp1252 et le premier `→` tuait le proxy —
+                   UTF-8 sous Windows (ce que PYTHONUTF8=1 faisait), caractère
+                   échappé ailleurs ; serve_http() : uvicorn + redémarrage sur SIGUSR1
                    (exec, ou sortie en 43 sous superviseur)
                    + sortie demandée depuis l'app (ExitRequest) : 42 après une
                    mise à jour, 43 sur miaou/lifecycle/restart ;
@@ -230,7 +238,11 @@ premiers, Git Credential Manager ouvre une FENÊTRE sous Windows. Timeout dur (1
 local, 30 s pour `ls-remote`/fetch, 120 s pour le merge) qui tue le **groupe** de
 processus — `start_new_session` + `killpg`, `CREATE_NEW_PROCESS_GROUP` + `taskkill /T /F`
 sous Windows — parce que `git-remote-https`, petit-enfant, garderait le tube ouvert
-au-delà du timeout ; repli sur le seul `kill` quand l'outil manque. Le proxy réseau :
+au-delà du timeout ; repli sur le seul `kill` quand l'outil manque ou échoue (`taskkill`
+refusé dans une session SSH). Le tube qu'un descendant tient encore est alors abandonné
+après `_REAP_TIMEOUT_S` : fermé sous POSIX, laissé ouvert sous Windows, où le fermer
+attendrait la fin de la lecture en cours dans le thread de `communicate`, donc la mort
+du descendant (mesuré : l'appel durait toute la vie du petit-enfant). Le proxy réseau :
 `--proxy` écrit dans `os.environ`, git en hérite (remote HTTPS).
 
 **Extension** (`updater.py`). Posée dans `build_app` si `self_update` est vrai, rien
@@ -241,9 +253,16 @@ application déjà en cours (verrou), sortie déjà demandée (`UPDATE_RESTARTIN
 redémarrage de `miaou/lifecycle`, ou une mise à jour précédente dont l'arrêt est en
 cours), appels d'outils en vol (`InFlight`, compté autour de
 `handle_call_tool`, tous clients confondus ; revérifié dans le thread juste avant le
-merge, genre connu), puis tout refus de l'étape git. Une mise à jour qui ne touche que
+merge, genre connu), puis tout refus de l'étape git. L'étape git attend la sonde en cours
+(même verrou `_probe_lock`) : les deux fetchent, et deux `git fetch` concurrents faisaient
+échouer le second en « cannot lock ref » (vu en suite complète sous charge, 2026-12-15).
+Une mise à jour qui ne touche que
 `miaou_dist` (genre `miaou`) ne redémarre rien et ignore les appels en vol : `/app/` relit
-le disque à chaque requête. Une sonde réseau en cours retarde l'arrêt du proxy jusqu'à
+le disque à chaque requête ; l'état publié est alors refait par une sonde COMMENCÉE après
+le merge (`refresh(after=…)`, datée de son début `_probed_from`) : une sonde finie avant
+le merge a lu l'état d'avant (garde posée le 2026-12-14 contre une sonde qui tournait
+PENDANT le merge, cas que l'exclusion ci-dessus a fait disparaître depuis). Les autres appelants partagent la sonde en
+cours, datée de sa fin. Une sonde réseau en cours retarde l'arrêt du proxy jusqu'à
 sa fin (le thread ne s'annule pas), 60 s au pire.
 
 **Sortie en 42** (`UPDATE_EXIT_CODE`, `entry.py`). Après un fast-forward qui exige un
@@ -299,6 +318,56 @@ deux exceptions voulues, qui sortent en erreur JSON-RPC `data` intact :
   en 1.x, son message compris : `HttpUpstream.call_tool` la déballe de l'`ExceptionGroup`
   dont l'enveloppe son task group (`docs/auth.md`), faute de quoi le client lisait
   « unhandled errors in a TaskGroup » au lieu du motif.
+
+**Le plantage d'un outil inprocess** fait exception à `str(e)`. Une exception imprévue
+d'un outil, `MCPServer.call_tool` l'enveloppe en `UnexpectedToolError`, dont le texte se
+réduit à « Error executing tool <nom> » : la cause n'est que dans `__cause__`, et le SDK
+ne la journalise que dans son propre handler de requête, que le proxy contourne en
+appelant `call_tool` directement (mesuré sur un vrai proxy HTTP : rien au journal). Un
+`ValueError: Context is not available outside of a request` d'un outil qui élicite se
+perdait ainsi de bout en bout, avant le relais MRTR (ci-dessous). `InProcessUpstream.call_tool`
+attrape donc l'`UnexpectedToolError` — avant toute `ToolError`, dont elle est une
+sous-classe — et lève `ToolCrashed`, porteur de la trace complète de la cause (chaîne
+comprise). `route_call_tool` l'écrit au journal en `ERROR:` (`_error`, rouge sur un
+TTY ; les lignes de la trace suivent sans préfixe, comme celles d'uvicorn), et rend au
+modèle « Erreur interne de l'outil '<outil préfixé>' : sa cause est au journal du
+proxy », sans le texte de la cause, qui peut citer un chemin, une config ou un secret.
+Pour un upstream à secret volatil, la trace est masquée par `volatile.mask` avec la
+valeur de l'instance qui a planté : `adopt(server, secret)` la pose à côté de l'instance,
+`discard` la lâche, et l'appel lit instance et valeur ensemble avant toute suspension,
+si bien qu'un remplacement à chaud pendant l'appel ne masque pas l'ancienne trace avec la
+nouvelle valeur. Une `ToolError` VOLONTAIRE n'est pas concernée : son texte est un refus
+adressé au modèle, il traverse intact, et rien n'est journalisé. Les upstreams stdio et
+http non plus : leur échec arrive déjà en `isError` rédigé par le serveur distant.
+
+**Un outil inprocess qui élicite est relayé (MRTR, lot AY-2).** Un outil qui demande une
+approbation (`Annotated[T, Resolve(fn)]` dont le résolveur rend `Elicit[T]`, SDK 2.x)
+consulte la session et les capacités du client, et relit au rejeu `inputResponses` et
+`requestState` : il lui faut le `Context` de la requête. `route_call_tool` passe donc
+`(ctx, params)` à `InProcessUpstream.call_tool`, qui construit
+`Context(request_context=ctx, mcp_server=<instance>, input_params=params)` (plus les
+`subscriptions` que `MCPServer.call_tool` posait lui-même) et le transmet. En ère
+moderne, l'outil rend un `InputRequiredResult`, que le proxy rend tel quel ; en legacy,
+la requête d'élicitation part en cours d'appel par la session du client du proxy. Un
+client qui ne déclare pas l'élicitation reçoit le `-32021` du SDK (une `MCPError`
+d'inprocess, qui traverse), là où il lisait « Error executing tool » sans motif. Second
+geste, inséparable du premier : le `requestState` est **scellé au proxy**
+(`RequestStateBoundary(RequestStateSecurity.ephemeral(), default_audience="miaou-proxy")`
+dans `server.middleware`, `build_proxy_server`). `MCPServer` en pose un lui-même, mais
+celui de l'upstream est court-circuité par l'appel direct : sans le sceau du proxy, le
+state sort en JSON clair et un client y inscrit une acceptation pour d'autres arguments
+(mesuré, sonde S1f d'AY-0). Le sceau lie le state au nom PRÉFIXÉ et aux arguments reçus
+par le proxy : rejeu aux arguments modifiés, vers un autre outil, au state altéré ou
+forgé = `-32602`, l'outil ne s'exécute pas. Clé éphémère : un redémarrage du proxy
+invalide les questions en attente (`-32602` au rejeu, le client la repose). Entre deux
+rounds, rien n'est en vol (`InFlight`) : une mise à jour ou un `restart` n'attendent pas
+l'humain. Les upstreams stdio/http ne sont PAS relayés : un outil distant qui élicite
+reste en échec, comme avant. Troisième geste (B1) : `lift_question_meta` remonte le
+`_meta` de chaque question de l'`InputRequiredResult` (que le fil 2026-07-28 retire)
+dans celui du résultat, `{espace: {"questions": {clé: valeur}}}`, fusionné avec un
+`_meta` déjà posé, clés `io.modelcontextprotocol/*` exclues. Générique (le proxy ignore
+ce que l'upstream y range) ; questions intactes, leur empreinte est déjà dans le state ;
+revalidé plutôt que `model_copy`, qui perdrait le champ en `exclude_unset`.
 
 « Outil inconnu » reste un `isError` textuel, comme l'appel d'un outil dont l'upstream
 **sans authorizer** n'a plus de session : « injoignable », avec la cause de la fermeture,
@@ -445,6 +514,78 @@ premier signe visible.
 fois dans `main()`, passés à `Lifecycle` ET à `VolatileSecrets` — une seule identité, que
 le client compare pour reconnaître le processus relancé (`head`, l'indice d'AT, ne bouge
 pas sans mise à jour).
+
+### Serveurs `local` (extension `miaou/local`, lot AY)
+
+`local_ext.LocalStatus` : installée par le lifespan de `build_app`, APRÈS le démarrage
+des upstreams (un serveur `local` à config invalide est retiré de la table, on ne sait
+qu'alors s'il en reste un) et avant `session_manager.run()`, seulement si un upstream
+inprocess construit vient d'un module qui expose `miaou_local_status` (le crochet suffit à
+le reconnaître, sans calculer d'état). `miaou/local/status` relit la table à chaque appel
+et appelle chaque crochet sous `asyncio.to_thread` (il lance git). Contrat sur le fil :
+`docs/miaou-contract.md`. Aucun serveur `local` démarré : sous Windows, le lifespan retire
+les étiquettes d'intégrité qu'un démarrage précédent a posées (`release_orphan_labels`,
+qui importe `mcp_local` à ce seul effet ; relecture S4-9 : une entrée mise à `disabled`
+laissait ses racines en Low), sauf si un autre proxy du même état tient l'inventaire
+(verrou `labels.json.lock`, seconde relecture n° 12 : rien n'est retiré).
+
+Garde B3 (`origin_guard.local_client`, appelée par `local_ext.guard_local_client`) :
+dans `route_call_tool`, pour tout upstream reconnu `local` (`is_local_upstream` : même
+crochet), AVANT tout le reste, et en tête de `miaou/local/status`. Pair loopback, `Host`
+loopback au port d'écoute (`build_proxy_server(..., port=)`, passé par `entry.py` ;
+inconnu, le nom seul est jugé ; port en chiffres ASCII seulement — relecture S5-2 : `²`,
+décodé par Starlette depuis l'octet 0xB2, passait `isdigit()` et faisait lever `int()` au
+lieu d'un refus), `Origin` absent ou de même origine ; sans requête HTTP
+(transport en mémoire des tests, même processus) : accepté. Refus en `MCPError`
+`LOCAL_ORIGIN_REFUSED`, rejeu MRTR compris (il repasse par `route_call_tool`).
+
+Appairage (relecture croisée d'AY, A1 ; `pairing.py`) : après B3, la clef d'appairage
+de MIAOU est exigée (`Pairing.check`, en-tête `Miaou-Local-Key`) par `route_call_tool`
+pour un upstream `local`, par `miaou/local/status` et `restore`, et par
+`miaou/lifecycle/restart` quand un `local` est servi (`Lifecycle.guard`, posé par le
+lifespan). Motif : le mode, les accords et les réponses aux questions viennent du client,
+et une commande `bash` à réseau ouvert EST un programme local sans `Origin` (S3-1 :
+elle s'envoyait `local__bash` en `unrestricted`). B3 ne la distinguait pas ; la clef, si.
+`entry.py` construit `Pairing(state/local-pairing.json)` et le passe à
+`build_proxy_server` et `build_app` ; **`pairing=None` = fermé** (`closed_check` : toute
+requête HTTP refusée, la mémoire passe), pour qu'un oubli de câblage ne rouvre rien. Le
+lifespan, s'il installe `miaou/local` : `pairing.announce()` (code au journal),
+`LocalStatus.tell_port()` (crochet `miaou_local_close_port` : le port du proxy fermé aux
+commandes par Seatbelt, second rempart, macOS seulement — Landlock ne sait pas exclure
+un port), `pairing.peer_confined` (crochet `miaou_local_peer_confined` : Windows, pair
+membre du Job d'une commande en cours, `LOCAL_CONFINED_PEER`). Le fichier ne garde que
+les empreintes SHA-256 des clefs (0600 ; Windows : `NO_READ_UP`, une commande en Low
+lirait sinon `state/`). Code : 10 caractères (~49 bits), en mémoire, remplacé après
+chaque appairage, un échec coûte 1 s de pause HORS verrou (seconde relecture, n° 10 : sous
+le verrou, N faux codes concurrents faisaient attendre N secondes au vrai ; la pause ne
+borne donc plus le débit d'essais concurrents, c'est la taille du code qui rend la force
+brute impraticable). Les suites qui parlent au vrai proxy
+passent `tests/paired.py` (`pairing()`, `transport(url)`, `HEADERS`) ; `live_call.py`
+prend la clef par `-H 'Miaou-Local-Key: …'` (une clef de MIAOU, ou un appairage fait à la
+main par `--method miaou/local/pair`).
+
+`miaou/update/apply` n'est PAS verrouillé par la clef [décidé, 2026-12-14] :
+une commande ne peut pas s'en servir pour redémarrer le proxy. `apply` refuse tant
+qu'un appel d'outil est en vol (`TOOLS_IN_FLIGHT`), sauf pour une mise à jour de MIAOU
+seul (sans redémarrage), et l'appel `bash` qui porte la commande est lui-même en vol. Un
+survivant qui appellerait après coup n'existe que sous macOS (`setsid`), où le port du
+proxy est fermé à la commande ; Linux refuse `setsid`, et sous Windows le Job tue tout
+à la fin. Reste à une commande : poser la mise à jour de MIAOU seul vers le sha que le
+remote annonce, sans redémarrage et sans choisir la cible. Si une de ces prémisses
+tombe (appel `bash` qui ne compte plus en vol, survivant hors macOS), verrouiller
+`apply` comme `restart`.
+
+`miaou/local/restore` (AY-2, C10) : `{server, checkpoint}`, aiguillé vers le crochet
+`miaou_local_restore` du module de l'upstream nommé, sous `asyncio.to_thread`. Garde
+`origin_guard.loopback_same_origin` comme les secrets volatils : `LocalStatus` reçoit le
+port d'écoute (`build_app(..., port=)`, passé par `entry.py`) ; sans port connu, tout
+est refusé. En plus, le pair TCP doit être loopback (`127.0.0.1`/`::1`) : une machine
+du réseau pose les en-têtes qu'elle veut. Un processus local aussi, et passe ces deux
+gardes : c'est la clef d'appairage (`Pairing.check`, relecture A1) qui l'arrête — une
+commande `bash` n'a pas les droits de l'utilisateur sur le disque, et s'enverrait sinon
+un retour arrière. Refus en `MCPError` à `data.code` : `LOCAL_PAIRING_REQUIRED`, `LOCAL_ORIGIN_REFUSED`,
+`LOCAL_UNKNOWN_SERVER`, `LOCAL_RESTORE_FAILED` (le `ValueError` du crochet, son texte
+pour message).
 
 ## Ordre et concurrence du démarrage
 
@@ -955,7 +1096,7 @@ seconde migration écraserait l'original ; refus aussi sur un `.jsonc` commenté
 (`has_comments`), que la resérialisation dépouillerait des notes de l'opérateur — `--diff`
 reste permis, et le démarrage le propose à la place. La réécriture passe par `<fichier>.tmp` créé
 en `O_EXCL` (un `.tmp` périmé, lien symbolique compris, est retiré d'abord), `fsync`
-puis `os.replace` ; sur échec, `.tmp` et sauvegarde sont retirés et l'original reste. Jamais de réécriture au démarrage : le
+puis `os.replace` ; sur échec, `.tmp` et sauvegarde sont retirés et l'original reste. Un refus de `os.replace` (WinError 5 d'un antivirus ou de l'indexation qui tient le fichier, vu sur le banc Windows) sort en une ligne « Erreur : » qui nomme ces causes et propose de relancer, sans nouvelle tentative automatique (elle masquerait un vrai refus de droits). Jamais de réécriture au démarrage : le
 proxy se borne à la proposer tant que le maillon local répète la base
 (`needs_slimming`).
 
@@ -1077,7 +1218,8 @@ issue de la dernière mise à jour, lot AT). Nommés pour ne pas se confondre, e
 `config*.json`. À côté du maillon local ; une config d'un autre nom range son état
 sous `state/<nom>/`, deux instances du même dossier ne partageant pas leurs jetons.
 Les anciens `<config>-tokens.json` / `<config>-tools.json` sont **déplacés** au
-démarrage (`os.replace`, contenu et mode 0600 intacts), jamais écrasant un état déjà
+démarrage (`os.replace`, contenu et mode 0600 intacts — sous Windows, l'ACL qu'il tenait de son
+dossier, cf. `docs/auth.md`), jamais écrasant un état déjà
 présent dans `state/` — l'ancien est alors laissé et signalé. `--tokens-file` explicite
 court-circuite tout ça : rien n'est déplacé, le cache d'outils reste à côté de lui sous
 son ancien nom. Sous Docker, `docker-compose.yml` monte le volume `miaou-state` sur

@@ -2109,3 +2109,89 @@ def test_a_leftover_patch_of_a_removed_server_says_what_to_do(name, module):
     with pytest.raises(ValueError, match=f"{module} a été supprimé") as exc:
         mcp_proxy.build_upstreams(cfg)
     assert f"Retirer mcpServers.{name}" in str(exc.value)
+
+
+# --- Q7 : plantage d'un outil inprocess -------------------------------------
+
+
+@pytest.fixture
+def crashing_upstream(monkeypatch):
+    """Upstream inprocess dont un outil plante et l'autre refuse volontairement."""
+    import types as pytypes
+
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from mcp_proxy.upstream import InProcessUpstream
+
+    server = MCPServer("q7")
+
+    @server.tool()
+    async def boom() -> str:
+        raise RuntimeError("cause-témoin /chemin/secret")
+
+    @server.tool()
+    async def refuse() -> str:
+        raise ToolError("refus-volontaire")
+
+    module = pytypes.ModuleType("mcp_fake_crashing")
+    module.mcp = server
+    monkeypatch.setitem(sys.modules, "mcp_fake_crashing", module)
+    return InProcessUpstream("mcp_fake_crashing")
+
+
+async def test_inprocess_crash_logs_its_cause_and_tells_the_model_nothing_of_it(crashing_upstream, capsys):
+    from mcp_proxy.server import build_proxy_server
+
+    await crashing_upstream.start()
+    server = build_proxy_server({"w": crashing_upstream}, {})
+    result = await call_tool(server, "w__boom", {})
+    text = result.content[0].text
+    assert result.is_error is True
+    assert "w__boom" in text and "journal du proxy" in text
+    assert "cause-témoin" not in text and "RuntimeError" not in text
+    err = capsys.readouterr().err
+    assert "ERROR:" in err and "w__boom" in err and "'w'" in err
+    assert "Traceback (most recent call last):" in err
+    assert "RuntimeError: cause-témoin /chemin/secret" in err
+    # La trace porte la frame de l'outil, pas seulement le message.
+    assert "in boom" in err
+
+
+async def test_inprocess_deliberate_tool_error_passes_intact_and_logs_nothing(crashing_upstream, capsys):
+    from mcp_proxy.server import build_proxy_server
+
+    await crashing_upstream.start()
+    server = build_proxy_server({"w": crashing_upstream}, {})
+    capsys.readouterr()
+    result = await call_tool(server, "w__refuse", {})
+    assert result.is_error is True
+    assert result.content[0].text == "Error executing tool refuse: refus-volontaire"
+    assert capsys.readouterr().err == ""
+
+
+def test_error_uses_the_uvicorn_format_red_on_a_tty(capsys, monkeypatch):
+    from mcp_proxy import logging as proxy_logging
+
+    proxy_logging._error("panne\nTraceback")
+    assert capsys.readouterr().err == "ERROR:    panne\nTraceback\n"
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    proxy_logging._error("panne")
+    assert capsys.readouterr().err == "\033[31mERROR\033[0m:    panne\n"
+
+
+# --- Console sans PYTHONUTF8 : le proxy ne meurt pas sur un `→` ------------------------
+
+
+def test_help_survives_a_cp1252_output():
+    """Le vrai `main()` : `--help` cite un `→` (chaîne de config par défaut)."""
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env.update(PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+    done = subprocess.run(
+        [sys.executable, "-m", "mcp_proxy", "--help"],
+        cwd=Path(__file__).parent.parent, env=env, capture_output=True, timeout=60,
+    )
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert b"config.defaults.jsonc" in done.stdout

@@ -20,9 +20,12 @@ par une méthode ; toute trace d'un échec de construction est masquée
 (`volatile.mask`). Le proxy n'en garde que des empreintes (HMAC à sel tiré au
 démarrage, propre au processus) : celles des valeurs refusées, jamais
 retestées, et celle de la valeur acceptée par chaque consommateur, qu'une
-nouvelle saisie identique ne reconstruit pas. La valeur elle-même ne vit plus
-que dans l'instance construite par le serveur, qui en a besoin. L'effacement
-de la mémoire Python reste au mieux (chaînes immuables) : ne pas le promettre.
+nouvelle saisie identique ne reconstruit pas. La valeur acceptée vit dans
+l'instance construite par le serveur, qui en a besoin, et à côté d'elle sur
+l'`InProcessUpstream` (`adopt`), le temps qu'elle est servie : seule de quoi
+masquer la trace d'un plantage d'outil avant de la journaliser (Q7). « Oublier »
+lâche les deux. L'effacement de la mémoire Python reste au mieux (chaînes
+immuables) : ne pas le promettre.
 """
 
 from __future__ import annotations
@@ -334,7 +337,7 @@ class VolatileSecrets:
                 kept = "" if consumer.upstream.secret_pending else ", instance précédente gardée"
                 _log(f"Secret volatil « {key.key} » : {consumer.name} {verdict}{kept} ({consumer.detail})")
                 continue
-            consumer.upstream.adopt(server)
+            consumer.upstream.adopt(server, value)
             consumer.accepted = fingerprint
             consumer.verdict, consumer.detail = ACCEPTED, None
             changed = True

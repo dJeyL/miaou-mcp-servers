@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = ["mcp==2.2.0"]
 # ///
 """Ce que la découverte OAuth du SDK MCP 2.x conclurait sur un upstream (banc manuel).

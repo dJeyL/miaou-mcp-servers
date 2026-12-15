@@ -49,6 +49,9 @@ def build(config: dict | None = None):
 if __name__ == "__main__":
     # Le même serveur sur stdio, lancé en subprocess par `StdioUpstream` :
     # `python skills_fixture_server.py <skills_dir> [<requires_skill>]`.
+    from procs import record_pid  # dossier du script, en tête de sys.path
+
+    record_pid()
     build(
         {"skills_dir": sys.argv[1], **({"requires_skill": sys.argv[2]} if len(sys.argv) > 2 else {})}
     ).run("stdio")

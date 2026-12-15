@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = ["mcp>=2.2,<3", "uvicorn", "starlette", "truststore", "pyyaml"]
 # ///
 """
@@ -49,7 +49,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from mcp_base import ConfigIncomplete, CredentialsRejected, MiaouMCPBase
+from mcp_base import ConfigIncomplete, CredentialsRejected, MiaouMCPBase, utf8_console
 
 DEFAULT_EXPECTED = "miaou"
 UNREACHABLE = "injoignable"
@@ -138,6 +138,7 @@ def build(config: dict | None = None) -> MCPServer:
 
 
 if __name__ == "__main__":
+    utf8_console()
     if {"-h", "--help"} & set(sys.argv[1:]):
         # L'aide ne dépend d'aucun secret : traitée AVANT l'authentification.
         # main() la sert par argparse puis sort ; rien n'est contacté.

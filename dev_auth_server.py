@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = ["mcp>=2.2,<3", "uvicorn", "starlette", "pyjwt[crypto]"]
 # ///
 """Serveur d'autorisation OAuth 2.1 de DÉVELOPPEMENT — pour éprouver l'auth

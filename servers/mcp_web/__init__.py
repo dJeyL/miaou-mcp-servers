@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = ["mcp>=2.2,<3", "uvicorn", "starlette", "html2text", "truststore"]
 # ///
 """
@@ -77,7 +77,7 @@ from mcp import types
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
-from mcp_base import MiaouMCPBase
+from mcp_base import MiaouMCPBase, utf8_console
 
 from . import cache as web_cache
 from .cache import CacheMiss
@@ -759,5 +759,6 @@ server = WebServer()
 mcp = server.mcp  # exposé pour le proxy in-process
 
 if __name__ == "__main__":
+    utf8_console()
     server.announce_search()
     server.main()

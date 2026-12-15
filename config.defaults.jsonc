@@ -187,6 +187,40 @@
       }
     },
     /*
+     * Fichiers et dépôts git de l'ordinateur, dans des dossiers choisis (racines) et nulle part
+     * ailleurs. DÉSACTIVÉ PAR DÉFAUT : le modèle lit TOUT ce que contiennent les racines, secrets
+     * compris (.env…). Lecture (list, glob, grep, read, git_status, git_diff, git_log, git_show,
+     * git_blame), écritures sous le mode de la conversation choisi dans MIAOU (write, edit, move,
+     * delete, git_init, git_add, git_commit, git_switch, git_restore, git_push, git_clone), et shell
+     * (bash) : confiné sous macOS et Linux ; sous Windows, SANS bac à sable (lecture et réseau
+     * ouverts, écriture bornée aux racines, chaque commande approuvée hors « tout accepter » ;
+     * racines marquées en intégrité basse, copie privée de Git sous %LOCALAPPDATA%). Pour l'activer, dans config.jsonc : "disabled": false
+     * et au moins une racine. 'roots' : chemins absolus ou commençant par ~ (${VAR} permis), deux
+     * racines ne s'imbriquent pas ; 'ceiling' plafonne le mode de la conversation pour la racine
+     * (read-only, ask, accept-edits, sandboxed, unrestricted ; ask par défaut), sans effet en
+     * lecture seule. 'families' : fs, git et shell activables (shell : macOS, Linux x86_64 à noyau
+     * 6.7 ou plus, Windows avec Git pour Windows). 'dangerous_modes' : false interdit
+     * les modes « tout accepter » et « accès réseau ». 'shell_path' : bash imposé. 'read_paths' :
+     * dossiers lisibles par le shell en plus du système, des racines et des dossiers d'outils. 'deny' : chemins refusés
+     * même dans une racine, en plus des interdits fixes (dossier de ce proxy, ~/.ssh, ~/.aws et
+     * autres magasins d'identifiants, intérieur des .git) ; y mettre le dossier d'un fichier de
+     * config passé par --config hors de ce dépôt. 'git_path' : binaire git, si pas dans le PATH.
+     * 'checkpoint_days' : âge en jours au-delà duquel un instantané d'écriture est supprimé (30).
+     */
+    "local": {
+      "disabled": true,
+      "type": "inprocess",
+      "module": "mcp_local",
+      "config": {
+        "roots": [
+          // { "path": "~/dev/mon-projet", "ceiling": "accept-edits" }
+        ],
+        "families": { "fs": true, "git": true, "shell": false },
+        "dangerous_modes": true,
+        "deny": []
+      }
+    },
+    /*
      * Serveur MCP DISTANT en streamable-http. 'url' pointe l'endpoint /mcp du serveur. 'headers'
      * (optionnel) porte des en-tetes statiques, pour un serveur tiers qui exige une clef d'API sans
      * OAuth. 'timeout' (optionnel, defaut 30 s) borne la negociation MCP : un serveur qui accepte

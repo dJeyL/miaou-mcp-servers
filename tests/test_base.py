@@ -101,13 +101,13 @@ def test_make_opener_returns_opener_director():
 def test_make_opener_picks_up_http_proxy_env(monkeypatch):
     """make_opener() délègue à ProxyHandler() sans arguments (B2) : le mapping
     scheme -> proxy passe par urllib.request.getproxies(), lu à la construction
-    du handler à partir des variables d'environnement standard."""
+    du handler à partir des variables d'environnement standard.
+
+    Les `delenv` d'abord : sous Windows, l'environnement ignore la casse, et
+    retirer `HTTP_PROXY` après coup effacerait le `http_proxy` posé."""
+    for var in ("https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("http_proxy", "http://proxy.example.com:8080")
-    monkeypatch.delenv("https_proxy", raising=False)
-    monkeypatch.delenv("HTTP_PROXY", raising=False)
-    monkeypatch.delenv("HTTPS_PROXY", raising=False)
-    monkeypatch.delenv("no_proxy", raising=False)
-    monkeypatch.delenv("NO_PROXY", raising=False)
 
     opener = make_opener()
     proxy_handler = next(
@@ -304,3 +304,51 @@ def test_run_http_port_zero_is_honoured(monkeypatch):
     assert seen["port"] == 0
     srv.run_http("127.0.0.1")
     assert seen["port"] == 9999
+
+
+# --- Console sans PYTHONUTF8 (utf8_console) ----------------------------------------------
+
+import mcp_base  # noqa: E402
+
+
+def _cp1252_stream():
+    import io
+
+    # newline="\n" : sous Windows, le défaut écrirait "\r\n".
+    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")
+
+
+def test_utf8_console_writes_utf8_on_windows_and_escapes_elsewhere():
+    """Sans `PYTHONUTF8=1`, une sortie qui n'est pas une console Windows (Git
+    Bash, tube, fichier) est en cp1252 : le premier `→` levait
+    UnicodeEncodeError. Windows : UTF-8, comme `PYTHONUTF8=1`. Ailleurs : la
+    locale reste, le caractère sort échappé."""
+    win = _cp1252_stream()
+    other = _cp1252_stream()
+    mcp_base.utf8_console((win,), windows=True)
+    mcp_base.utf8_console((other,), windows=False)
+    for stream in (win, other):
+        stream.write("config.defaults.jsonc → config.jsonc, déjà\n")
+        stream.flush()
+    assert win.buffer.getvalue().decode("utf-8") == "config.defaults.jsonc → config.jsonc, déjà\n"
+    assert other.buffer.getvalue() == "config.defaults.jsonc \\u2192 config.jsonc, déjà\n".encode("cp1252")
+
+
+def test_utf8_console_leaves_an_utf8_stream_alone():
+    import io
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+    mcp_base.utf8_console((stream,), windows=True)
+    assert (stream.encoding, stream.errors) == ("utf-8", "strict")
+
+
+def test_main_sets_the_console_up_first(monkeypatch):
+    """`main()` des serveurs l'appelle avant tout affichage (aide comprise)."""
+    calls = []
+    monkeypatch.setattr(mcp_base, "utf8_console", lambda: calls.append(True))
+    monkeypatch.setattr(sys, "argv", ["mcp_bench.py", "--help"])
+    import mcp_bench
+
+    with pytest.raises(SystemExit):
+        mcp_bench.server.main()
+    assert calls == [True]

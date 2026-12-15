@@ -33,7 +33,7 @@ from mcp_base import (
     skill_digest,
 )
 
-from tests.proxy_client import _BaseExceptionGroup, _single_cause
+from tests.proxy_client import _single_cause
 
 # --- Exemple de la spec, à l'octet ------------------------------------------
 
@@ -114,7 +114,7 @@ async def _request(server: Any, method: str, params: Any, mode: str = "2026-07-2
         async with Client(server, mode=mode) as client:
             request = types.Request[Any, str](method=method, params=params)
             return await client.session.send_request(request, TypeAdapter(dict[str, Any]))
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         cause = _single_cause(group)
         if cause is None:
             raise
@@ -306,7 +306,7 @@ async def test_read_of_an_unserved_file_is_invalid_params(spec_skills_dir):
         try:
             async with Client(server.mcp, mode="2026-07-28") as client:
                 await client.read_resource("skill://pdf-processing/templates/credit-note.md")
-        except _BaseExceptionGroup as group:
+        except BaseExceptionGroup as group:
             raise _single_cause(group) from None
     assert info.value.error.code == types.INVALID_PARAMS
 

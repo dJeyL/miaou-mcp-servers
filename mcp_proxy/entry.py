@@ -18,7 +18,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from mcp_base import enable_system_trust_store
+from mcp_base import enable_system_trust_store, utf8_console
 
 from .app import build_app
 from .auth_out import build_callback_url, enable_auth_debug
@@ -39,6 +39,8 @@ from .llm_relay import PREFIX as LLM_PREFIX, LlmRelay
 from .logging import _log, _warn
 from .netproxy import apply_proxy_env_overrides_to_process
 from .server import InFlight, ToolCatalogCache, build_proxy_server
+from .pairing import FILE_NAME as PAIRING_FILE
+from .pairing import Pairing
 from .state import default_tools_cache_path, migrate_legacy_state, state_dir, tools_cache_beside
 from .updater import RESTART_BY_EXIT_ENV, SUPERVISED_ENV, SelfUpdater, UpdateConfig, is_supervised, restartable  # noqa: F401 - RESTART_BY_EXIT_ENV ré-exporté
 from . import selfupdate
@@ -312,6 +314,8 @@ def _migrate_and_exit(layer_paths: list[Path], local_path: Path, diff_only: bool
 
 
 def main() -> None:
+    # Avant tout affichage : `--help` cite déjà un `→`.
+    utf8_console()
     parser = argparse.ArgumentParser(description="Serveur MCP proxy MIAOU")
     parser.add_argument(
         "--config",
@@ -549,8 +553,12 @@ def main() -> None:
         else default_tools_cache_path(local_path)
     )
     in_flight = InFlight()
+    # Appairage de MIAOU (relecture A1) : exigé par les outils `local` ; son
+    # code n'est journalisé que si un serveur `local` démarre (lifespan).
+    pairing = Pairing(state_dir(local_path) / PAIRING_FILE)
     mcp_server = build_proxy_server(
-        upstreams, tool_map, authorizers=authorizers, catalog=catalog, in_flight=in_flight
+        upstreams, tool_map, authorizers=authorizers, catalog=catalog, in_flight=in_flight,
+        port=port, pairing=pairing,
     )
     updater = None
     exit_request = ExitRequest()
@@ -588,7 +596,7 @@ def main() -> None:
     app = build_app(
         mcp_server, upstreams, auth=auth, authorizers=authorizers, miaou_dist=miaou_dist,
         updater=updater, catalog=catalog, secrets=secrets, lifecycle=lifecycle,
-        llm_relay=llm_relay,
+        llm_relay=llm_relay, port=port, pairing=pairing,
     )
 
     if auth is not None:

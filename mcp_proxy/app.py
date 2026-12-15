@@ -21,6 +21,8 @@ from .auth_out import (
     build_callback_route,
 )
 from .llm_relay import PREFIX as LLM_PREFIX
+from .local_ext import LocalStatus, release_orphan_labels
+from .pairing import closed_check
 from .logging import _log
 from .server import aggregate_instructions, authorize_path, published_tools
 from .skills import build_skills_blocks, install_skills
@@ -40,6 +42,8 @@ def build_app(
     secrets: Any = None,
     lifecycle: Any = None,
     llm_relay: Any = None,
+    port: int | None = None,
+    pairing: Any = None,
 ) -> Any:
     """`auth` : sortie de resolve_auth_config(), ou None (auth désactivée —
     comportement d'avant le lot AB-1, à l'octet près).
@@ -338,6 +342,25 @@ def build_app(
                             "Secrets volatils à saisir dans MIAOU : "
                             + ", ".join(f"« {k} »" for k in secrets.keys) + "."
                         )
+                # Extension `miaou/local` (lot AY) : seulement si un serveur
+                # `local` a démarré, ce qu'on ne sait qu'ici.
+                local_status = LocalStatus(upstreams, port=port, pairing=pairing)
+                if not local_status.active:
+                    release_orphan_labels()  # relecture S4-9 (Windows)
+                if local_status.active:
+                    local_status.install(mcp_server)
+                    _log("Extension miaou/local servie.")
+                    # Port du proxy fermé aux commandes (relecture A1, second
+                    # rempart de l'appairage).
+                    local_status.tell_port()
+                    if pairing is not None:
+                        pairing.active = True
+                        pairing.peer_confined = local_status.peer_confined
+                        pairing.announce()
+                    if lifecycle is not None:
+                        # `restart` + `force` couperait MIAOU à volonté : verrouillé
+                        # comme les outils `local` (relecture A1).
+                        lifecycle.guard = pairing.check if pairing is not None else closed_check
                 # Avant session_manager.run() : aucun client ne peut avoir fait
                 # son handshake avant que la surface soit publiée.
                 await publish_surface()

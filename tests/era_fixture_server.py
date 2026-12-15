@@ -49,4 +49,7 @@ def build() -> MCPServer:
 
 
 if __name__ == "__main__":
+    from procs import record_pid  # dossier du script, en tête de sys.path
+
+    record_pid()
     build().run("stdio")

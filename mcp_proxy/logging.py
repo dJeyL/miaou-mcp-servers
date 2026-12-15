@@ -14,8 +14,9 @@ from contextvars import ContextVar
 
 
 # Couleurs d'uvicorn.logging.ColourizedFormatter : vert pour INFO, jaune pour
-# WARNING (le rouge y est ERROR : un avertissement rouge se lirait en panne).
-_COLOURS = {"INFO": "32", "WARNING": "33"}
+# WARNING, rouge pour ERROR (réservé à une panne : un avertissement rouge se
+# lirait en panne).
+_COLOURS = {"INFO": "32", "WARNING": "33", "ERROR": "31"}
 
 
 # Journal coupé le temps d'un `muted()` : la validation d'une config modifiée
@@ -45,7 +46,7 @@ def _emit(level: str, message: str) -> None:
         levelname = f"\033[{_COLOURS[level]}m{levelname}\033[0m"
     # uvicorn : séparateur de (8 - len(levelname)) espaces dans levelprefix,
     # plus l'espace du format "%(levelprefix)s %(message)s" — soit 5 pour INFO,
-    # 2 pour WARNING.
+    # 2 pour WARNING, 4 pour ERROR.
     separator = " " * (8 - len(level)) + " "
     print(f"{levelname}:{separator}{message}", file=sys.stderr)
 
@@ -63,3 +64,10 @@ def _warn(message: str) -> None:
     """Comme `_log`, au niveau `WARNING:` (jaune si TTY) : ce que l'opérateur
     doit corriger, sans que le démarrage en soit empêché."""
     _emit("WARNING", message)
+
+
+def _error(message: str) -> None:
+    """Comme `_log`, au niveau `ERROR:` (rouge si TTY) : une panne. Un message
+    multi-lignes (trace Python) part tel quel, ses lignes suivantes sans
+    préfixe, comme les traces qu'uvicorn imprime lui-même."""
+    _emit("ERROR", message)

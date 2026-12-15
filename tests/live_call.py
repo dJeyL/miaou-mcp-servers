@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = ["mcp>=2.2,<3", "truststore"]
 # ///
 """
@@ -25,6 +25,13 @@ Lancement (le serveur visé doit déjà tourner) :
     uv run tests/live_call.py -H 'X-Tenant: acme' -H 'X-Trace: 1' --list
     uv run tests/live_call.py --modern --method skills/list
     uv run tests/live_call.py --method resources/read --params '{"uri": "skill://bench/bench/SKILL.md"}'
+    uv run tests/live_call.py --modern --meta '{"miaou/local": {"mode": "ask"}}' --elicit once \
+        local__write '{"path": "/tmp/x.txt", "content": "hi"}'
+
+`--meta` pose un `_meta` sur `tools/call` (mode d'un outil `local`, lot AY-2).
+`--elicit once|conversation|refuse|decline|cancel` déclare la capacité
+d'élicitation, affiche chaque question reçue et y répond ainsi (en moderne,
+la boucle InputRequiredResult → rejeu est celle du `Client`).
 
 Sans argument JSON, l'outil est appelé sans arguments.
 """
@@ -102,8 +109,27 @@ def _render_content(block) -> str:
     return repr(block)
 
 
+def _elicitation_callback(answer: str | None):
+    if answer is None:
+        return None
+    import mcp.types as types
+
+    async def callback(context, params):
+        print("--- question d'élicitation ---", file=sys.stderr)
+        print(params.message, file=sys.stderr)
+        schema = getattr(params, "requested_schema", None)
+        if schema:
+            print(f"schéma : {json.dumps(schema, ensure_ascii=False)}", file=sys.stderr)
+        print(f"→ réponse : {answer}", file=sys.stderr)
+        if answer in ("decline", "cancel"):
+            return types.ElicitResult(action=answer)
+        return types.ElicitResult(action="accept", content={"decision": answer})
+
+    return callback
+
+
 @asynccontextmanager
-async def _session(url: str, headers: dict[str, str] | None, modern: bool):
+async def _session(url: str, headers: dict[str, str] | None, modern: bool, elicit: str | None = None):
     """Session ouverte sur le serveur, et un résumé de la négociation."""
     import httpx2
 
@@ -121,7 +147,10 @@ async def _session(url: str, headers: dict[str, str] | None, modern: bool):
             # devant un serveur ancien) : la version affichée dit laquelle a
             # été retenue.
             transport = streamable_http_client(url, http_client=http_client)
-            async with Client(transport, mode="auto") as client:
+            kwargs = {}
+            if elicit is not None:
+                kwargs["elicitation_callback"] = _elicitation_callback(elicit)
+            async with Client(transport, mode="auto", **kwargs) as client:
                 info = client.server_info
                 caps = client.server_capabilities
                 summary = (
@@ -129,16 +158,16 @@ async def _session(url: str, headers: dict[str, str] | None, modern: bool):
                     f"révision {client.protocol_version}, "
                     f"extensions={json.dumps(caps.extensions or {}, ensure_ascii=False)}"
                 )
-                yield client.session, summary
+                yield client.session, summary, client.call_tool
             return
         async with streamable_http_client(url, http_client=http_client) as (read, write):
-            async with ClientSession(read, write) as session:
+            async with ClientSession(read, write, elicitation_callback=_elicitation_callback(elicit)) as session:
                 init = await session.initialize()
                 summary = (
                     f"→ connecté à {init.server_info.name} {init.server_info.version} "
                     f"({url}), révision {init.protocol_version}"
                 )
-                yield session, summary
+                yield session, summary, session.call_tool
 
 
 async def run(
@@ -149,8 +178,10 @@ async def run(
     headers: dict[str, str] | None = None,
     modern: bool = False,
     method: str | None = None,
+    meta: dict | None = None,
+    elicit: str | None = None,
 ) -> int:
-    async with _session(url, headers, modern) as (session, summary):
+    async with _session(url, headers, modern, elicit) as (session, summary, call):
         print(summary, file=sys.stderr)
 
         if method is not None:
@@ -183,7 +214,7 @@ async def run(
             print(f"disponibles : {', '.join(names) or '(aucun)'}", file=sys.stderr)
             return 2
 
-        result = await session.call_tool(tool, arguments)
+        result = await call(tool, arguments, meta=meta)
         print(f"→ isError={result.is_error}", file=sys.stderr)
         for block in result.content:
             print(_render_content(block))
@@ -223,6 +254,12 @@ def main() -> int:
     )
     parser.add_argument("--method", help="méthode JSON-RPC à envoyer (ex. skills/list), au lieu d'un outil")
     parser.add_argument("--params", default="{}", help="paramètres JSON de --method")
+    parser.add_argument("--meta", help="_meta JSON posé sur tools/call (ex. '{\"miaou/local\": {\"mode\": \"ask\"}}')")
+    parser.add_argument(
+        "--elicit",
+        choices=["once", "conversation", "refuse", "decline", "cancel"],
+        help="déclare l'élicitation et répond ainsi à chaque question (affichée)",
+    )
     parser.add_argument(
         "-H",
         "--header",
@@ -251,6 +288,14 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
+    meta = None
+    if args.meta:
+        try:
+            meta = json.loads(args.meta)
+        except json.JSONDecodeError as exc:
+            print(f"--meta : JSON invalide : {exc}", file=sys.stderr)
+            return 2
+
     url = args.url or f"http://{args.host}:{args.port}/mcp"
 
     # Avant toute construction de contexte SSL, comme dans MiaouMCPBase.main()
@@ -259,7 +304,7 @@ def main() -> int:
 
     try:
         return asyncio.run(
-            run(url, args.tool, arguments, args.list, headers, args.modern, args.method)
+            run(url, args.tool, arguments, args.list, headers, args.modern, args.method, meta, args.elicit)
         )
     except KeyboardInterrupt:
         return 130

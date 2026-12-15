@@ -24,11 +24,6 @@ from typing import Any
 
 from mcp.client import Client
 
-try:  # Python ≥ 3.11
-    _BaseExceptionGroup = BaseExceptionGroup
-except NameError:  # pragma: no cover — 3.10 : le backport que tire anyio
-    from exceptiongroup import BaseExceptionGroup as _BaseExceptionGroup
-
 
 def _single_cause(group: Any) -> BaseException | None:
     """La cause d'un ExceptionGroup à cause unique, à travers les imbrications.
@@ -38,7 +33,7 @@ def _single_cause(group: Any) -> BaseException | None:
     `pytest.raises(MCPError)` verrait un ExceptionGroup et non l'erreur que
     le client lève réellement."""
     exc: BaseException = group
-    while isinstance(exc, _BaseExceptionGroup):
+    while isinstance(exc, BaseExceptionGroup):
         if len(exc.exceptions) != 1:
             return None
         exc = exc.exceptions[0]
@@ -49,7 +44,7 @@ async def list_tools(server: Any) -> Any:
     try:
         async with Client(server, mode="legacy") as client:
             return await client.list_tools()
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         cause = _single_cause(group)
         if cause is None:
             raise
@@ -60,7 +55,7 @@ async def call_tool(server: Any, name: str, arguments: dict | None = None) -> An
     try:
         async with Client(server, mode="legacy") as client:
             return await client.call_tool(name, arguments or {})
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         cause = _single_cause(group)
         if cause is None:
             raise

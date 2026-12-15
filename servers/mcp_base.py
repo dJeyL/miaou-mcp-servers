@@ -73,6 +73,35 @@ class ConfigIncomplete(ValueError):
     """
 
 
+def utf8_console(streams: tuple | None = None, windows: bool | None = None) -> None:
+    """Rend stdout/stderr capables d'écrire tout ce que le proxy affiche.
+
+    Sans `PYTHONUTF8=1`, Python écrit en encodage de locale quand la sortie
+    n'est pas une console Windows : cp1252 sous Git Bash (mintty), derrière un
+    tube ou vers un fichier. Le premier `→` de `--help` ou du journal du proxy
+    levait alors `UnicodeEncodeError` et le proxy mourait ; les accents des
+    serveurs passaient en cp1252 et s'affichaient `�` dans un terminal UTF-8.
+    Appelée en tête de `main()` (serveurs et proxy) et des `__main__` qui
+    affichent avant lui. Le canal stdio de MCP n'en dépend pas : le SDK écrit
+    dans `sys.stdout.buffer` par son propre enveloppeur UTF-8.
+    Sous Windows, un flux qui n'est pas déjà en UTF-8 passe en UTF-8 : ce que
+    `PYTHONUTF8=1` faisait (une vraie console l'est déjà, PEP 528). Ailleurs,
+    la locale est respectée et un caractère qu'elle ne sait pas écrire sort
+    échappé (`\\u2192`) au lieu de tout arrêter.
+    """
+    if windows is None:
+        windows = sys.platform == "win32"
+    for stream in streams if streams is not None else (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        reconfigure = getattr(stream, "reconfigure", None)
+        if encoding == "utf8" or reconfigure is None:
+            continue
+        if windows:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+        else:
+            reconfigure(errors="backslashreplace")
+
+
 def enable_system_trust_store() -> bool:
     """Fait vérifier les certificats TLS avec le magasin de confiance du système
     d'exploitation, au lieu du bundle CA figé qu'embarquent certifi/OpenSSL.
@@ -283,7 +312,10 @@ def _skill_files(root: Path) -> list[str]:
     et le servir ferait changer l'empreinte au gré du système de fichiers."""
     files: list[str] = []
     resolved_root = root.resolve()
-    for path in sorted(root.rglob("*")):
+    # Trié sur les segments du chemin relatif, sensible à la casse : c'est
+    # l'ordre de `sorted(Path)` sous POSIX, mais un `WindowsPath` se compare
+    # sans la casse (`annexes/` passerait avant `SKILL.md`).
+    for path in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).parts):
         rel = path.relative_to(root)
         if any(part.startswith(".") for part in rel.parts):
             continue
@@ -672,6 +704,7 @@ class MiaouMCPBase:
         standalone. Le mode inprocess ne passe pas par là — le proxy fait le
         même appel de son côté, avant d'importer le moindre module de serveur.
         """
+        utf8_console()
         enable_system_trust_store()
 
         # Detect legacy positional syntax: first arg looks like a host (no "--")

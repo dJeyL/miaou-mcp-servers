@@ -8,6 +8,8 @@ instance (`instances`, ou la config elle-même) : `EXPECTED` est accepté,
 `CredentialsRejected`. `"cite": true` fait citer la valeur dans la
 description de l'outil, `"cite_instructions": true` dans ses `instructions`.
 `"skills_dir"` (chemin) lui donne les skills de ce dossier.
+`"crash": true` ajoute l'outil `crash`, qui plante en citant sa config (valeur
+comprise).
 `DELAY_S` ralentit chaque `build` (test d'annulation). `CHECKS` et `BUILDS`
 gardent ce que le proxy a passé à chacun.
 """
@@ -70,6 +72,12 @@ def build(config: dict | None = None) -> Any:
     @server.mcp.tool(description=description)
     async def query(url: str, max_bytes: int = 10, count: int = 1) -> str:
         return f"{config['login']} {url}"
+
+    if config.get("crash"):
+
+        @server.mcp.tool(description="Plante en citant sa config.")
+        async def crash() -> str:
+            raise RuntimeError(f"connexion impossible avec {config}")
 
     server.finalize_tools()
     return server.mcp

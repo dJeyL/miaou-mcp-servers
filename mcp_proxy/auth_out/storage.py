@@ -37,7 +37,8 @@ def _write_secret_file(path: Path, payload: dict[str, Any]) -> None:
     - `os.open(..., mode=0o600)` plutôt qu'un `chmod` après coup : entre le
       write et le chmod il existe une fenêtre pendant laquelle le refresh token
       est lisible par tout le monde. La fenêtre est courte, le fichier est
-      durable.
+      durable. Sous Windows, ce mode ne règle que l'attribut lecture seule :
+      le fichier hérite de l'ACL du dossier, seule protection (`docs/auth.md`).
     - Fichier temporaire dans le MÊME répertoire puis `os.replace` (atomique sur
       POSIX) : une écriture interrompue au milieu laisserait sinon un fichier de
       jetons tronqué, ce qui coûterait une ré-autorisation manuelle de tous les

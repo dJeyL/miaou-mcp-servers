@@ -11,8 +11,8 @@ commits ou un hook global ne doivent ni casser ni colorer ces tests.
 
 Les états que git ne sait pas produire sur un dépôt local (refus
 d'authentification, dépôt « dubious ownership », git qui ne répond plus)
-passent par un faux `git` placé en tête du PATH, qui délègue au vrai pour
-tout le reste.
+passent par un faux `git` en Python, lancé à la place de `git` (`route_git`),
+qui délègue au vrai pour tout le reste.
 """
 import asyncio
 import json
@@ -22,6 +22,7 @@ import signal
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from datetime import timedelta
@@ -48,7 +49,8 @@ from mcp_proxy import updater as up
 from mcp_proxy.app import build_app
 from mcp_proxy.server import InFlight, build_proxy_server
 from mcp_proxy.upstream import InProcessUpstream
-from tests.proxy_client import _BaseExceptionGroup, _single_cause
+from tests import procs
+from tests.proxy_client import _single_cause
 
 REAL_GIT = shutil.which("git")
 pytestmark = pytest.mark.skipif(REAL_GIT is None, reason="git absent")
@@ -129,15 +131,46 @@ def fetch_head(r: Repos) -> Path:
 # Faux git
 # ---------------------------------------------------------------------------
 
+def route_git(monkeypatch, script: Path, *, without_taskkill: bool = False) -> None:
+    """Fait lancer le script Python `script` à la place de `git`.
+
+    Ni script en tête du PATH ni script bash : sous Windows, `Popen(["git", …])`
+    ne cherche que `git.exe`, et un script sans extension n'y est jamais lancé
+    — le vrai git répondait, et les tests mesuraient autre chose. Seul un appel
+    dont le premier élément est `git` tout court est détourné : le vrai git
+    des dépôts jetables, appelé par son chemin, passe tel quel.
+
+    `without_taskkill` : `taskkill` introuvable, comme sur un Windows qui ne
+    l'a pas (la recherche de `CreateProcess` passe par System32 avant le PATH,
+    vider le PATH ne suffirait pas)."""
+    real_popen = subprocess.Popen
+
+    class RoutedPopen(real_popen):
+        def __init__(self, args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args:
+                if args[0] == "git":
+                    args = [sys.executable, str(script), *args[1:]]
+                elif without_taskkill and args[0] == "taskkill":
+                    raise FileNotFoundError("taskkill (retiré par le test)")
+            super().__init__(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", RoutedPopen)
+
+
 def fake_git(tmp_path: Path, monkeypatch, body: str) -> None:
-    """Un `git` en tête du PATH : `body` (bash) voit "$@", puis le vrai git
+    """Un faux `git` : `body` (Python) voit `args` (les arguments) et `line`
+    (les mêmes joints par des espaces, encadrés d'un espace), puis le vrai git
     prend la main s'il n'a pas quitté."""
-    bindir = tmp_path / "fakebin"
-    bindir.mkdir(exist_ok=True)
-    script = bindir / "git"
-    script.write_text(f'#!/bin/bash\n{body}\nexec "{REAL_GIT}" "$@"\n')
-    script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    script = tmp_path / "fake_git.py"
+    script.write_text(
+        "import os, subprocess, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "line = ' ' + ' '.join(args) + ' '\n"
+        f"{textwrap.dedent(body).strip()}\n"
+        f"sys.exit(subprocess.run([{REAL_GIT!r}, *args]).returncode)\n",
+        encoding="utf-8",
+    )
+    route_git(monkeypatch, script)
 
 
 # ---------------------------------------------------------------------------
@@ -165,11 +198,11 @@ def test_git_missing_is_a_state(repos, monkeypatch):
 
 def test_dubious_ownership_gives_the_fix(repos, tmp_path, monkeypatch):
     fake_git(tmp_path, monkeypatch, r"""
-if [[ " $* " == *" rev-parse --show-toplevel "* ]]; then
-  echo "fatal: detected dubious ownership in repository at '/srv/proxy'" >&2
-  printf "To add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /srv/proxy\n" >&2
-  exit 128
-fi""")
+if " rev-parse --show-toplevel " in line:
+    sys.stderr.write("fatal: detected dubious ownership in repository at '/srv/proxy'\n")
+    sys.stderr.write("To add an exception for this directory, call:\n\n"
+                     "\tgit config --global --add safe.directory /srv/proxy\n")
+    sys.exit(128)""")
     status = su.probe(repos.clone)
     assert status.state == su.REPO_REFUSED
     assert status.remedy == "git config --global --add safe.directory /srv/proxy"
@@ -283,7 +316,9 @@ def test_unreachable_remote_is_fetch_failed_with_cause(repos):
 ])
 def test_auth_failure_is_recognised_in_several_shapes(repos, tmp_path, monkeypatch, message):
     fake_git(tmp_path, monkeypatch, f"""
-if [[ " $* " == *" ls-remote "* ]]; then echo "{message}" >&2; exit 128; fi""")
+if " ls-remote " in line:
+    sys.stderr.write({message!r} + "\\n")
+    sys.exit(128)""")
     status = su.probe(repos.clone)
     assert status.state == su.AUTH_REQUIRED
     assert status.detail == message
@@ -293,7 +328,8 @@ if [[ " $* " == *" ls-remote "* ]]; then echo "{message}" >&2; exit 128; fi""")
 def test_git_never_prompts(repos, tmp_path, monkeypatch):
     log = tmp_path / "env.log"
     fake_git(tmp_path, monkeypatch, f"""
-echo "$GIT_TERMINAL_PROMPT $GCM_INTERACTIVE $* " >> "{log}" """)
+with open({str(log)!r}, "a", encoding="utf-8") as f:
+    f.write(f"{{os.environ.get('GIT_TERMINAL_PROMPT')}} {{os.environ.get('GCM_INTERACTIVE')}}{{line}}\\n")""")
     su.probe(repos.clone)
     lines = log.read_text().splitlines()
     assert lines
@@ -304,7 +340,8 @@ echo "$GIT_TERMINAL_PROMPT $GCM_INTERACTIVE $* " >> "{log}" """)
 
 def test_ls_remote_timeout_is_fetch_failed(repos, tmp_path, monkeypatch):
     fake_git(tmp_path, monkeypatch, """
-if [[ " $* " == *" ls-remote "* ]]; then sleep 30; fi""")
+if " ls-remote " in line:
+    time.sleep(30)""")
     monkeypatch.setattr(su, "NETWORK_TIMEOUT_S", 1)
     started = time.monotonic()
     status = su.probe(repos.clone)
@@ -317,53 +354,72 @@ if [[ " $* " == *" ls-remote "* ]]; then sleep 30; fi""")
 # Timeout : tout le groupe de processus
 # ---------------------------------------------------------------------------
 
-def _grandchild_git(tmp_path: Path) -> tuple[Path, Path]:
-    """Un faux git qui lance un petit-enfant gardant stdout, puis dort."""
+def _grandchild_git(tmp_path: Path, monkeypatch, **route: bool) -> Path:
+    """Un faux git qui lance un petit-enfant gardant stdout et stderr (comme
+    `git-remote-https`), attend qu'il ait écrit son PID, puis dort. Rend le
+    fichier du PID. Le petit-enfant écrit le sien lui-même : sous Windows,
+    l'interpréteur d'un venv est un lanceur, et le PID que verrait `Popen`
+    serait celui du lanceur, pas celui du processus qui tient le tube."""
     pidfile = tmp_path / "grandchild.pid"
-    script = tmp_path / "slowgit"
-    script.write_text(f'#!/bin/bash\nsleep 60 &\necho $! > "{pidfile}"\nsleep 60\n')
-    script.chmod(0o755)
-    return script, pidfile
+    script = tmp_path / "slow_git.py"
+    sleeper = f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    script.write_text(
+        "import os, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {sleeper!r}], stdout=1, stderr=2)\n"
+        f"while not os.path.exists({str(pidfile)!r}):\n"
+        "    time.sleep(0.02)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    route_git(monkeypatch, script, **route)
+    return pidfile
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+def _recorded_pid(pidfile: Path) -> int:
+    # Écrit par le petit-enfant : attendre que le contenu soit complet.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        text = pidfile.read_text() if pidfile.exists() else ""
+        if text:
+            return int(text)
+        time.sleep(0.02)
+    raise AssertionError("le petit-enfant n'a pas écrit son PID")
 
 
-def test_timeout_kills_the_whole_group(tmp_path):
-    script, pidfile = _grandchild_git(tmp_path)
+def test_timeout_kills_the_whole_group(tmp_path, monkeypatch):
+    pidfile = _grandchild_git(tmp_path, monkeypatch)
     started = time.monotonic()
     with pytest.raises(su.GitTimeout):
-        su.run_git(tmp_path, "fetch", timeout=1, executable=str(script))
-    assert time.monotonic() - started < su._REAP_TIMEOUT_S + 2
-    pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 3
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert not _alive(pid)
+        su.run_git(tmp_path, "fetch", timeout=3)
+    assert time.monotonic() - started < 3 + su._REAP_TIMEOUT_S + 2
+    pid = _recorded_pid(pidfile)
+    try:
+        deadline = time.monotonic() + 3
+        while procs.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not procs.alive(pid)
+    finally:
+        procs.kill(pid)
 
 
 def test_timeout_without_killpg_still_returns(tmp_path, monkeypatch):
-    """Repli quand l'API manque : seul git est tué, le petit-enfant tient le
-    tube, et l'appel rend la main après `_REAP_TIMEOUT_S` au lieu d'attendre."""
-    script, pidfile = _grandchild_git(tmp_path)
-    monkeypatch.delattr(os, "killpg")
+    """Repli quand l'outil manque (`os.killpg` sous POSIX, `taskkill` sous
+    Windows) : seul git est tué, le petit-enfant tient le tube, et l'appel rend
+    la main après `_REAP_TIMEOUT_S` au lieu d'attendre."""
+    pidfile = _grandchild_git(tmp_path, monkeypatch, without_taskkill=True)
+    monkeypatch.delattr(os, "killpg", raising=False)
     monkeypatch.setattr(su, "_REAP_TIMEOUT_S", 1)
     started = time.monotonic()
     try:
         with pytest.raises(su.GitTimeout):
-            su.run_git(tmp_path, "fetch", timeout=1, executable=str(script))
-        assert time.monotonic() - started < 6
+            su.run_git(tmp_path, "fetch", timeout=3)
+        assert time.monotonic() - started < 8
+        # Le repli a bien laissé le petit-enfant : sans quoi ce test ne
+        # mesurerait pas l'attente bornée du tube.
+        assert procs.alive(_recorded_pid(pidfile))
     finally:
         if pidfile.exists():
-            try:
-                os.kill(int(pidfile.read_text()), 9)
-            except ProcessLookupError:
-                pass
+            procs.kill(_recorded_pid(pidfile))
 
 
 def test_windows_kill_falls_back_when_taskkill_is_missing(monkeypatch):
@@ -565,11 +621,16 @@ def test_rollback_failure_gives_the_command(repos, tmp_path, monkeypatch):
     shown = repos.publish({"README.md": "v2\n"}, "v2")
     before = repos.head()
     # Merge qui laisse l'arbre sale sans avancer HEAD, puis reset qui échoue.
+    readme = repos.clone / "README.md"
     fake_git(tmp_path, monkeypatch, f"""
-if [[ " $* " == *" merge --ff-only "* ]]; then
-  echo half > "{repos.clone}/README.md"; echo "error: unable to write" >&2; exit 1
-fi
-if [[ " $* " == *" reset --hard "* ]]; then echo "fatal: index.lock exists" >&2; exit 128; fi""")
+if " merge --ff-only " in line:
+    with open({str(readme)!r}, "w") as f:
+        f.write("half\\n")
+    sys.stderr.write("error: unable to write\\n")
+    sys.exit(1)
+if " reset --hard " in line:
+    sys.stderr.write("fatal: index.lock exists\\n")
+    sys.exit(128)""")
     state_file = su.state_path(tmp_path / "state")
     result = su.apply_update(shown, repos.clone, state_file=state_file)
     assert result.outcome == su.ROLLBACK_FAILED
@@ -596,7 +657,7 @@ async def _rpc(server, method: str, params: dict | None = None, mode: str = "202
         async with Client(server, mode=mode) as client:
             request = types.Request[Any, str](method=method, params=params)
             return await client.session.send_request(request, TypeAdapter(dict[str, Any]))
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         cause = _single_cause(group)
         if cause is None:
             raise
@@ -607,7 +668,7 @@ async def _capabilities(server):
     try:
         async with Client(server, mode="auto") as client:
             return client.server_capabilities
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         raise _single_cause(group) from None
 
 
@@ -706,6 +767,63 @@ async def test_concurrent_refreshes_share_one_probe(repos, tmp_path, monkeypatch
     assert len(calls) == 1
 
 
+async def test_apply_waits_for_a_probe_in_progress(repos, tmp_path, monkeypatch):
+    """La sonde (`git fetch` quand le sha distant est inconnu) et l'apply (son
+    propre fetch, puis le merge) ne s'excluaient pas : sous charge, la sonde de
+    démarrage tournait encore quand l'apply arrivait, et le second fetch
+    échouait en « cannot lock ref 'refs/remotes/fork/trunk' » (vu en suite
+    complète, 2026-12-14 et 15). L'apply attend désormais la sonde en cours ;
+    après une mise à jour de MIAOU seul, une sonde neuve dit « à jour » (ce
+    que vérifiait l'ancien test de la sonde finie pendant le merge, devenue
+    impossible)."""
+    shown = repos.publish({"miaou_dist/version.json": '{"build": "2"}\n'}, "build MIAOU")
+    real_probe, real_apply = su.probe, su.apply_update
+    first_read, release, contact = threading.Event(), threading.Event(), threading.Event()
+    probing = threading.Event()
+    calls, overlaps = [], []
+
+    def held_first(*args):
+        calls.append(1)
+        if len(calls) > 1:
+            return real_probe(*args)
+        probing.set()
+        try:
+            status = real_probe(*args)
+            first_read.set()
+            assert release.wait(10), "sonde de démarrage jamais relâchée"
+            return status
+        finally:
+            probing.clear()
+
+    def watched_apply(*args):
+        overlaps.append(probing.is_set())
+        contact.set()  # ancien code : l'apply tourne pendant la sonde
+        return real_apply(*args)
+
+    monkeypatch.setattr(su, "probe", held_first)
+    monkeypatch.setattr(su, "apply_update", watched_apply)
+    updater, server = _updater(repos, tmp_path)
+
+    class SignallingLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                contact.set()  # code corrigé : l'apply attend la sonde
+            return await super().acquire()
+
+    updater._probe_lock = SignallingLock()
+    startup = asyncio.create_task(updater.refresh())
+    assert await asyncio.to_thread(first_read.wait, 10)
+    apply = asyncio.create_task(_rpc(server, up.APPLY_METHOD, {"target": shown}))
+    assert await asyncio.to_thread(contact.wait, 10)
+    release.set()
+    result = await apply
+    await startup
+    assert result["applied"] is True and result["kind"] == su.KIND_MIAOU
+    assert overlaps == [False]
+    status = (await _rpc(server, up.STATUS_METHOD))["status"]
+    assert status["state"] == su.UP_TO_DATE and len(calls) == 2
+
+
 async def _apply_error(server, target: str) -> MCPError:
     with pytest.raises(MCPError) as info:
         await _rpc(server, up.APPLY_METHOD, {"target": target})
@@ -799,11 +917,12 @@ async def test_in_flight_counts_every_tool_call():
     seen = []
     real = bench.call_tool
 
-    async def spy(name, arguments):
+    async def spy(name, arguments, *request):
+        # `request` : contexte de la requête, transmis à un inprocess (relais MRTR).
         seen.append(in_flight.count)
         if name == "add":
             raise RuntimeError("boom")
-        return await real(name, arguments)
+        return await real(name, arguments, *request)
 
     bench.call_tool = spy
     server = build_proxy_server({"bench": bench}, {}, in_flight=in_flight)
@@ -959,7 +1078,19 @@ async def _wire_rpc(port: int, method: str, params: dict) -> dict:
 def _serve_and_drive(app, port: int, exit_request, drive) -> tuple[int | None, dict]:
     """`serve_http` dans le thread principal (il pose des gestionnaires de
     signaux), `drive(port)` dans un autre. Un garde-fou envoie SIGINT au
-    bout de 30 s : un test cassé échoue au lieu de pendre."""
+    bout de 30 s : un test cassé échoue au lieu de pendre.
+
+    Relecture S5-4 : sse_starlette remplace `uvicorn.Server.handle_exit` par
+    un crochet qui pose `AppStatus.should_exit`, drapeau de CLASSE jamais
+    remis à faux. Un arrêt par SIGINT le laissait levé pour le reste du
+    processus pytest, et tout flux SSE servi ensuite se fermait dès sa
+    réponse commencée (`test_http_upstream_falls_back_to_legacy_identically`,
+    `assert response_complete.is_set()` d'ASGITransport). Le proxy, lui, ne
+    sert plus rien après l'arrêt d'uvicorn (sortie ou exec) : seul le test,
+    qui survit à son serveur, doit remettre le drapeau."""
+    from sse_starlette.sse import AppStatus
+
+    sse_should_exit = AppStatus.should_exit
     outcome: dict = {}
 
     def client():
@@ -985,6 +1116,7 @@ def _serve_and_drive(app, port: int, exit_request, drive) -> tuple[int | None, d
         thread.join(10)
         if entry.RESTART_SIGNAL is not None:
             signal.signal(entry.RESTART_SIGNAL, previous)
+        AppStatus.should_exit = sse_should_exit
     if "error" in outcome:
         raise outcome["error"]
     return code, outcome.get("result")

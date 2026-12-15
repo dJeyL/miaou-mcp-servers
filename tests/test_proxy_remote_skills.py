@@ -29,6 +29,7 @@ from mcp_proxy.server import build_proxy_server
 from mcp_proxy.skills import install_skills
 from mcp_proxy.upstream import StdioUpstream
 from tests import skills_fixture_server
+from tests.procs import PIDFILE_ENV
 from tests.test_proxy_era import (
     LEGACY,
     MODERN,
@@ -60,10 +61,14 @@ def skills_dir(tmp_path: Path) -> Path:
     return root
 
 
-def _stdio_skills(skills_dir: Path, protocol_era: str = "auto") -> StdioUpstream:
+def _stdio_skills(
+    skills_dir: Path, protocol_era: str = "auto", pidfile: Path | None = None
+) -> StdioUpstream:
+    """`pidfile` : le subprocess y écrit son PID (`tests/procs.py`)."""
     return StdioUpstream(
         command=sys.executable,
         args=[str(TESTS / "skills_fixture_server.py"), str(skills_dir), "tips"],
+        env={PIDFILE_ENV: str(pidfile)} if pidfile else None,
         protocol_era=protocol_era,
     )
 
@@ -360,16 +365,17 @@ async def test_authorization_required_mid_session_keeps_its_contract(skills_dir)
     assert info.value.error.data["upstream"] == "ht"
 
 
-async def test_dead_stdio_upstream_read_is_a_readable_error(skills_dir):
+async def test_dead_stdio_upstream_read_is_a_readable_error(skills_dir, tmp_path):
     """Une panne de transport sur `resources/read` sort en `MCPError` du proxy,
     jamais en erreur de code 0."""
-    from tests.test_proxy_era import _kill_children
+    from tests.test_proxy_era import _kill_recorded
 
-    upstream = _stdio_skills(skills_dir)
+    pidfile = tmp_path / "st.pid"
+    upstream = _stdio_skills(skills_dir, pidfile=pidfile)
     try:
         await upstream.start()
         server, _ = await _proxy_over({"st": upstream})
-        _kill_children("skills_fixture_server.py")
+        _kill_recorded(pidfile)
         await anyio.sleep(0.2)
         with pytest.raises(MCPError) as info:
             await _read(server, "skill://st/tips/SKILL.md")
@@ -648,16 +654,17 @@ async def test_reading_an_unknown_upstream_is_still_unserved(skills_dir):
     assert info.value.error.code == types.INVALID_PARAMS
 
 
-async def test_dead_stdio_upstream_read_names_the_server(skills_dir):
+async def test_dead_stdio_upstream_read_names_the_server(skills_dir, tmp_path):
     """« Connection closed » du transport ne nomme ni le serveur ni la skill : le
     proxy garde le code et l'encadre."""
-    from tests.test_proxy_era import _kill_children
+    from tests.test_proxy_era import _kill_recorded
 
-    upstream = _stdio_skills(skills_dir)
+    pidfile = tmp_path / "st.pid"
+    upstream = _stdio_skills(skills_dir, pidfile=pidfile)
     try:
         await upstream.start()
         server, _ = await _proxy_over({"st": upstream})
-        _kill_children("skills_fixture_server.py")
+        _kill_recorded(pidfile)
         await anyio.sleep(0.2)
         uri = "skill://st/tips/SKILL.md"
         with pytest.raises(MCPError) as info:

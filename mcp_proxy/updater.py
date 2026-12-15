@@ -178,23 +178,33 @@ class SelfUpdater:
         self.exit_pending = exit_pending
         self._status: selfupdate.Status | None = None
         self._checked_at: datetime | None = None
+        # Début de la sonde qui a produit `_status` : c'est lui, et non sa
+        # fin, qui dit si elle a pu voir un changement survenu entre-temps.
+        self._probed_from: datetime | None = None
         self._probe_lock = asyncio.Lock()
         self._apply_lock = asyncio.Lock()
 
     # --- Sonde -------------------------------------------------------------
 
-    async def refresh(self) -> None:
+    async def refresh(self, after: datetime | None = None) -> None:
         """Une sonde, une seule à la fois : un appel concurrent attend la
-        sonde en cours au lieu d'en lancer une seconde."""
+        sonde en cours au lieu d'en lancer une seconde. Avec `after` (instant
+        d'un changement connu de l'appelant : le merge d'une mise à jour de
+        MIAOU seul), seule compte une sonde COMMENCÉE après lui : celle du
+        démarrage, en cours pendant le merge, a pu lire l'état d'avant."""
         started = _now()
         async with self._probe_lock:
-            if self._checked_at is not None and self._checked_at >= started:
+            if after is not None:
+                if self._probed_from is not None and self._probed_from >= after:
+                    return
+            elif self._checked_at is not None and self._checked_at >= started:
                 return
+            probed_from = _now()
             status = await asyncio.to_thread(
                 selfupdate.probe, self.config.root, self.config.miaou_dist
             )
             previous = self._status.state if self._status else None
-            self._status, self._checked_at = status, _now()
+            self._status, self._checked_at, self._probed_from = status, _now(), probed_from
         if status.state != previous:
             _log(f"Mise à jour du proxy : {status.state}"
                  + (f" ({status.detail})" if status.detail else ""))
@@ -265,14 +275,21 @@ class SelfUpdater:
             if self.in_flight.count and self._status and self._status.update \
                     and self._status.update.kind != selfupdate.KIND_MIAOU:
                 raise _refusal(TOOLS_IN_FLIGHT, f"{self.in_flight.count} appel(s) d'outil en cours.")
-            result = await asyncio.to_thread(
-                selfupdate.apply_update,
-                params.target,
-                self.config.root,
-                self.config.miaou_dist,
-                self.config.state_file,
-                self._blocker,
-            )
+            # Sonde et apply ne font jamais tourner git ensemble : les deux
+            # fetchent, et le second échouait en « cannot lock ref » (vu en
+            # suite complète sous charge, 2026-12-15). L'apply attend la sonde
+            # en cours (bornée par NETWORK_TIMEOUT_S) ; le verrou est rendu
+            # avant la sonde d'après le merge, qui le reprend.
+            async with self._probe_lock:
+                result = await asyncio.to_thread(
+                    selfupdate.apply_update,
+                    params.target,
+                    self.config.root,
+                    self.config.miaou_dist,
+                    self.config.state_file,
+                    self._blocker,
+                )
+            merged_at = _now()
             if result.outcome != selfupdate.APPLIED:
                 code = _OUTCOME_CODES.get(result.outcome, REFUSED)
                 level = types.INTERNAL_ERROR if code in (ROLLED_BACK, ROLLBACK_FAILED) \
@@ -284,9 +301,9 @@ class SelfUpdater:
                  f"({result.kind}){', redémarrage' if restart else ''}.")
             if not restart:
                 # Rien ne redémarre : l'état publié doit dire « à jour » tout de
-                # suite, pas à la prochaine sonde.
-                self._checked_at = None
-                await self.refresh()
+                # suite, pas à la prochaine sonde : une sonde commencée après
+                # le merge, pas celle qui tournait pendant.
+                await self.refresh(after=merged_at)
             elif self.request_restart is not None:
                 self.request_restart()
             return ApplyResult(

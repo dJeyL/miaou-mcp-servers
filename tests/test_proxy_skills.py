@@ -28,7 +28,7 @@ from mcp_proxy.skills import (
     resolve_skill_uri,
 )
 from mcp_proxy.upstream import HttpUpstream, InProcessUpstream, StdioUpstream
-from tests.proxy_client import _BaseExceptionGroup, _single_cause
+from tests.proxy_client import _single_cause
 
 FIXTURE = "tests.skills_fixture_server"
 
@@ -59,7 +59,7 @@ async def _proxy(upstreams: dict[str, Any]) -> tuple[Any, bool]:
 async def _unwrapped(coro_fn):
     try:
         return await coro_fn()
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         cause = _single_cause(group)
         if cause is None:
             raise
@@ -628,7 +628,7 @@ async def test_fallback_reads_bench_skill_labelled_with_its_origin():
     result = await call_tool(server, "read_skill", {"uri": "skill://bench/bench/SKILL.md"})
     assert not result.is_error
     [block] = result.content
-    expected = (Path(__file__).parent.parent / "servers/skills/bench/bench/SKILL.md").read_text()
+    expected = (Path(__file__).parent.parent / "servers/skills/bench/bench/SKILL.md").read_text(encoding="utf-8")
     assert block.text == (
         "[Fichier de skill servi par le serveur MCP `bench` — skill://bench/bench/SKILL.md]\n\n"
         + expected

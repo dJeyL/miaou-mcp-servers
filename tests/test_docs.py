@@ -1265,12 +1265,14 @@ def test_zip_search_cumulative_size_budget_stops_scan(tmp_path, monkeypatch):
 
 
 def test_zip_search_time_budget_stops_scan(tmp_path, monkeypatch):
-    """FMT5 : budget de temps global (MIAOU_DOCS_SCAN_TIMEOUT_S). Budget mis à
-    0 s → le balayage s'arrête au premier membre, avec une note nommant le
-    budget de temps et le membre non couvert, sans lever d'erreur."""
+    """FMT5 : budget de temps global (MIAOU_DOCS_SCAN_TIMEOUT_S). Budget
+    négatif → le balayage s'arrête au premier membre, avec une note nommant le
+    budget de temps et le membre non couvert, sans lever d'erreur. Pas 0 : sous
+    Windows avant Python 3.13, `time.monotonic` avance par pas de ~15,6 ms,
+    l'écart mesuré vaut souvent 0 et « > 0 » n'est jamais vrai."""
     import mcp_docs.formats as fmt
 
-    monkeypatch.setattr(fmt, "_ZIP_SEARCH_TIME_BUDGET_S", 0)
+    monkeypatch.setattr(fmt, "_ZIP_SEARCH_TIME_BUDGET_S", -1)
     path = _make_zip(tmp_path, {"a.txt": "chat noir", "b.txt": "chat noir"})
 
     results = fmt.zip_search(path, parse_query("chat"))

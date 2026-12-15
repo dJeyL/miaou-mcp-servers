@@ -30,6 +30,7 @@ from mcp.server.transport_security import TransportSecuritySettings  # noqa: E40
 from mcp_proxy.contract import AuthorizationRequired  # noqa: E402
 from mcp_proxy.upstream import HttpUpstream, StdioUpstream  # noqa: E402
 from tests import era_fixture_server  # noqa: E402
+from tests import procs  # noqa: E402
 
 TESTS = Path(__file__).parent
 MODERN = "2026-07-28"
@@ -41,8 +42,13 @@ LEGACY = "2025-11-25"
 # ---------------------------------------------------------------------------
 
 
-def _stdio_modern() -> StdioUpstream:
-    return StdioUpstream(command=sys.executable, args=[str(TESTS / "era_fixture_server.py")])
+def _stdio_modern(pidfile: Path | None = None) -> StdioUpstream:
+    """`pidfile` : le subprocess y écrit son PID (`tests/procs.py`)."""
+    return StdioUpstream(
+        command=sys.executable,
+        args=[str(TESTS / "era_fixture_server.py")],
+        env={procs.PIDFILE_ENV: str(pidfile)} if pidfile else None,
+    )
 
 
 def _stdio_legacy(log: Path, protocol_era: str = "auto") -> StdioUpstream:
@@ -493,36 +499,29 @@ async def test_http_upstream_jsonrpc_error_reaches_the_client_with_its_message()
 # ---------------------------------------------------------------------------
 
 
-def _kill_children(script: str) -> None:
-    """Tue les subprocess de ce processus qui exécutent `script` : la mort d'un
-    upstream stdio en cours de vie, sans passer par `stop()`."""
-    import os
-    import signal
-    import subprocess
-
-    pids = subprocess.run(
-        ["pgrep", "-P", str(os.getpid()), "-f", script], capture_output=True, text=True
-    ).stdout.split()
-    assert pids, f"aucun subprocess {script}"
-    for pid in pids:
-        os.kill(int(pid), signal.SIGKILL)
+def _kill_recorded(pidfile: Path) -> None:
+    """Tue le subprocess qui a écrit `pidfile` : la mort d'un upstream stdio en
+    cours de vie, sans passer par `stop()`."""
+    assert pidfile.exists(), "le subprocess n'a pas écrit son PID"
+    procs.kill(procs.read_pid(pidfile))
 
 
-async def test_dead_stdio_upstream_does_not_take_down_tools_list():
+async def test_dead_stdio_upstream_does_not_take_down_tools_list(tmp_path):
     """Un subprocess stdio tué reste dans la table (`upstream_is_live` ne voit
     pas sa mort) : son listage échoue, et `tools/list` du proxy doit répondre
     quand même pour les autres, à chaque appel — pas une erreur pour tous."""
     from mcp_proxy import InProcessUpstream, build_proxy_server
     from tests.proxy_client import call_tool, list_tools
 
-    dead = _stdio_modern()
+    pidfile = tmp_path / "dead.pid"
+    dead = _stdio_modern(pidfile)
     upstreams = {"dead": dead, "fx": InProcessUpstream("tests.skills_fixture_server", config={})}
     server = build_proxy_server(upstreams, {})
     try:
         for upstream in upstreams.values():
             await upstream.start()
         assert "dead__ping" in [t.name for t in (await list_tools(server)).tools]
-        _kill_children("era_fixture_server.py")
+        _kill_recorded(pidfile)
         await anyio.sleep(0.2)
         for _ in range(2):
             names = [t.name for t in (await list_tools(server)).tools]
@@ -560,24 +559,18 @@ async def test_dead_http_upstream_without_oauth_is_unreachable_not_unauthorized(
 # --- Démarrage stdio qui échoue après l'ouverture du Client ----------------------------
 
 
-def _children(script: str) -> list[str]:
-    import os
-    import subprocess
-
-    return subprocess.run(
-        ["pgrep", "-P", str(os.getpid()), "-f", script], capture_output=True, text=True
-    ).stdout.split()
-
-
-async def _wait_no_children(script: str) -> list[str]:
+async def _outlived(pidfile: Path) -> bool:
+    """Vrai si le subprocess qui a écrit `pidfile` vit encore après 5 s."""
+    assert pidfile.exists(), "le subprocess n'a pas écrit son PID"
+    pid = procs.read_pid(pidfile)
     for _ in range(50):
-        if not _children(script):
-            return []
+        if not procs.alive(pid):
+            return False
         await anyio.sleep(0.1)
-    return _children(script)
+    return procs.alive(pid)
 
 
-async def test_stdio_start_failing_after_the_client_opened_leaves_no_subprocess(monkeypatch):
+async def test_stdio_start_failing_after_the_client_opened_leaves_no_subprocess(monkeypatch, tmp_path):
     """Le `Client` est entré (subprocess lancé, handshake fait) quand le listage
     d'amorçage échoue : `start()` referme tout avant de relever la cause."""
     import mcp_proxy.upstream as up
@@ -586,13 +579,14 @@ async def test_stdio_start_failing_after_the_client_opened_leaves_no_subprocess(
         raise RuntimeError("listage d'amorçage en panne")
 
     monkeypatch.setattr(up, "_prime_tool_listing", boom)
-    upstream = _stdio_modern()
+    pidfile = tmp_path / "up.pid"
+    upstream = _stdio_modern(pidfile)
     with pytest.raises(RuntimeError, match="listage d'amorçage"):
         await upstream.start()
-    assert await _wait_no_children("era_fixture_server.py") == []
+    assert not await _outlived(pidfile)
 
 
-async def test_stdio_start_cancelled_after_the_client_opened_leaves_no_subprocess(monkeypatch):
+async def test_stdio_start_cancelled_after_the_client_opened_leaves_no_subprocess(monkeypatch, tmp_path):
     """Même fenêtre, par annulation (Ctrl-C pendant le boot, lifespan annulé)."""
     import mcp_proxy.upstream as up
 
@@ -603,10 +597,11 @@ async def test_stdio_start_cancelled_after_the_client_opened_leaves_no_subproces
         await anyio.sleep_forever()
 
     monkeypatch.setattr(up, "_prime_tool_listing", hang)
-    upstream = _stdio_modern()
+    pidfile = tmp_path / "up.pid"
+    upstream = _stdio_modern(pidfile)
     async with anyio.create_task_group() as tg:
         tg.start_soon(upstream.start)
         with anyio.fail_after(20):
             await reached.wait()
         tg.cancel_scope.cancel()
-    assert await _wait_no_children("era_fixture_server.py") == []
+    assert not await _outlived(pidfile)

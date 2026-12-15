@@ -52,7 +52,8 @@ méthode `skills/*` ni `resources/*` dans ce qu'enregistre le hook httpx2 (2.x f
 legacy, qui répondrait s'il était interrogé ; 2.x derrière le middleware 1.x) ni dans le
 journal de `legacy_stdio_fixture.py`. Un middleware refuse `skills/get` en 400 avec
 corps, ou ne répond jamais (borne de la requête) ; la mort d'un upstream stdio se
-provoque en tuant son subprocess (`pgrep -P`), sans passer par `stop()`.
+provoque en tuant son subprocess, dont la fixture a écrit le PID (`tests/procs.py`),
+sans passer par `stop()`.
 Les formes que nos serveurs n'émettent jamais viennent de `tests/fabricated_skills_server.py`
 (un `MCPServer` dont l'extension Skills rend des entrées FABRIQUÉES) : deux pages dont la
 seconde répète son curseur et dit `private`, `"dynamic"`, URI hors `skill://`, fichier
@@ -128,10 +129,13 @@ y échoue. La config git de l'utilisateur est neutralisée en fixture autouse
 commits ou un hook global casseraient sinon les commits de fixture. « Aucun fetch » se
 prouve par l'absence de `.git/FETCH_HEAD`. Ce que git ne produit pas sur un dépôt local
 (refus d'authentification sous plusieurs formes, « dubious ownership », `ls-remote` qui
-ne répond plus, reset qui échoue) passe par un **faux `git` en tête du PATH**, script bash
-qui répond pour une sous-commande et délègue au vrai pour le reste. Le timeout se teste
-avec un faux git qui lance un petit-enfant gardant stdout (le groupe entier doit mourir),
-puis sans `os.killpg` (repli : l'appel rend quand même la main). Le checkout interrompu se
+ne répond plus, reset qui échoue) passe par un **faux `git` en Python** (`fake_git`),
+qui répond pour une sous-commande et délègue au vrai pour le reste ; `route_git` remplace
+`subprocess.Popen` par une sous-classe qui lance ce script à la place de `git` tout court
+(le vrai git des dépôts jetables, appelé par son chemin, passe tel quel). Le timeout se
+teste avec un faux git qui lance un petit-enfant gardant stdout et stderr (tout l'arbre
+doit mourir), puis sans `os.killpg` ni `taskkill` (repli : l'appel rend quand même la
+main, et le petit-enfant est constaté vivant, faute de quoi le test ne mesurerait rien). Le checkout interrompu se
 provoque par un dossier suivi passé en `0o555`, sur lequel la cible ajoute un fichier ;
 le test est sauté sous root, que ces droits n'arrêtent pas. L'extension
 (`updater.py`) se teste en JSON-RPC moderne sur le `Server` du proxy (le harnais legacy
@@ -155,6 +159,49 @@ stderr, la réponse, `status` et tout fichier écrit sous `tmp_path`. L'identit�
 des outils rappelés du cache se compare sur le JSON émis, pour un outil dont les
 propriétés ne sont pas dans l'ordre alphabétique (sur `mcp_bench`, un cache trié passait).
 `tests/test_secret_demo.py` couvre le serveur de démonstration.
+
+Serveur `local` (lot AY-1) : `tests/test_local_paths.py` teste la garde — formes Windows
+par la fonction pure `normalize_input` (exécutée sous tout OS), liens sortants et
+entrants, `..`, casse, interdits jugés après résolution, et une PROPRIÉTÉ sur plus de
+10 000 chemins générés (accepté ⇔ résolu dans la racine, hors interdits et hors `.git`) ;
+liens symboliques sautés sous Windows. `tests/test_local_fs.py` et `tests/test_local_git.py`
+travaillent sur des arbres et des dépôts jetables sous `tmp_path`, config git de
+l'utilisateur neutralisée (`GIT_CONFIG_GLOBAL` vide, `GIT_CONFIG_NOSYSTEM`, comme
+`test_proxy_selfupdate.py`). Preuves de sécurité : un script témoin posé en
+`core.fsmonitor`, `core.pager`, `diff.external`, textconv et `pager.*` du dépôt ne doit
+rien créer après chaque outil git, et un témoin du témoin montre qu'un git ordinaire
+lance bien le diff externe ; `git_status` laisse `.git/index` intact (contenu et mtime)
+alors qu'un `git status` ordinaire le réécrit sur une entrée périmée ; une révision
+`--output=…` n'écrit rien. Chacun a été rejoué contre une version sans sa protection et
+y échoue (sauf le pager, jamais lancé hors TTY). Défauts de la relecture d'AY-1, chacun
+avec son test rejoué sans la correction : regex catastrophique tuée à une échéance
+injectée courte (sans le sous-processus, le test reste figé), filtres `clean`/`process`
+témoins non lancés (et lancés par un `git add` ordinaire), contenu d'un `deny` et d'un
+`~/.ssh/config` suivi absent de `show`/`diff`/`log -p`/`status`, nom d'un interdit absent
+des listes, interdit accentué en NFD (macOS), blame d'une ligne géante, classe de glob
+invalide. `tests/test_proxy_local.py` : deux
+instances derrière le proxy (lifespan de `build_app`), outils préfixés, extension
+`miaou/local` déclarée seulement si un serveur `local` a démarré, upstream retiré sur
+config invalide.
+Accord par préfixe (lot AY, E13) : `test_simple_command_guard_against_real_bash`
+(`tests/test_local_shell.py`) tire 1 500 commandes d'un alphabet d'opérateurs,
+guillemets, `#`, échappements, substitutions et globs (graine fixe, un témoin sur trois
+parmi les mots suivants), exécute par `bash --norc -c` celles que la garde accepte, avec
+un `PATH` réduit à des programmes témoins qui se consignent (journaux hors du dossier
+courant, que les globs verraient), et exige au plus un programme, le premier mot hors
+affectations. La garde naïve (`shlex.split`) sur la même batterie doit en laisser
+passer au moins dix. Rejoué sans chaque pièce de la garde (filtre brut entier, `$`,
+backtick, saut de ligne, `commenters`, refus des opérateurs) : rouge chaque fois.
+Relais MRTR (lot AY-2) : `tests/test_proxy_mrtr.py` sert `tests/elicit_fixture_server.py`
+— upstream inprocess dont `write_note` exige une approbation (`Resolve` + `Elicit[T]`,
+forme déballée), `write_note_branching` voit l'issue entière, `plain` sans élicitation ;
+`RUNS` compte les corps exécutés, preuve qu'un rejeu refusé ou forgé n'a rien lancé —
+par le vrai proxy sur un vrai uvicorn (port éphémère), clients du SDK en 2026-07-28
+(`InputRequiredResult` puis rejeu, boucle automatique de `Client.call_tool`) et en legacy
+(requête d'élicitation en cours d'appel). Rejeu aux arguments modifiés, vers un autre
+outil, au state altéré ou forgé en JSON clair : `-32602`, `RUNS` vide. Rejoué sans
+chacun des deux gestes : sans le `Context` transmis, 10 tests sur 11 échouent ; sans le
+sceau du proxy, les 4 de liaison et de forge.
 Les tests de docs monkeypatchent `mcp_docs.session.WORKDIR` (fixture `tmp_path`) pour
 isoler le filesystem par test, exercent chaque format (fixtures PDF/xlsx/docx/pptx/zip
 générées à la volée par les libs elles-mêmes) via `formats.py` directement, et vérifient
@@ -195,6 +242,52 @@ sont posés, parce qu'aucun des deux ne fait échouer un test naïf :
   en neutralisant `_decompress` — un test de non-régression qui passe des deux côtés ne
   prouve rien. Depuis que le plafond porte sur le décompressé, le second (corps de 5000 octets décompressés sous un plafond de
   1000) attend au contraire la troncature annoncée : le plafond porte sur le décompressé.
+
+### Portabilité Windows
+
+La suite tourne aussi sous Windows (le proxy y tourne : poste de travail d'un
+utilisateur) ; les 23 échecs du banc du 2026-12-11 étaient tous des tests non portables,
+aucun du code. Ce qui les a rendus portables, à garder en écrivant un test :
+
+- **Aucun script sans extension ni bash lancé par son nom.** `CreateProcess` ne cherche
+  que `<nom>.exe` : un faux `git` en tête du PATH n'y est jamais lancé, et le vrai git
+  répondait (`up_to_date` partout). D'où le faux git en Python et `route_git`.
+- **Aucun `pgrep`, aucun `os.kill(pid, 0)`.** `tests/procs.py` : la fixture stdio écrit
+  son PID dans le fichier que nomme `MIAOU_TEST_PIDFILE` (`record_pid`), `alive` passe
+  par `OpenProcess`/`GetExitCodeProcess` sous Windows — le signal 0 y est
+  `CTRL_C_EVENT`, pas une sonde —, `kill` par `TerminateProcess`. Le PID est écrit par
+  le processus lui-même : l'interpréteur d'un venv Windows est un lanceur qui démarre le
+  vrai en petit-enfant, le PID qu'en voit `Popen` n'est pas celui qui tient les tubes.
+- **Modes de fichier.** `tests/secret_mode.py` (`assert_secret_mode`) : 0600 sous POSIX ;
+  sous Windows, seulement des entrées d'ACL toutes héritées (`icacls`, drapeau `(I)`), le
+  mode n'y réglant que l'attribut lecture seule. C'est un constat, pas une protection :
+  voir `docs/auth.md`.
+- **Liens.** Un lien symbolique exige le mode développeur sous Windows (WinError 1314
+  sinon) ; le test du `.tmp` périmé de `migrate_local` est paramétré sur un lien
+  symbolique ET un lien physique, que la même protection écarte et qu'aucun privilège ne
+  conditionne.
+- **Environnement insensible à la casse** : `delenv("HTTP_PROXY")` efface un `http_proxy`
+  posé juste avant. Retirer d'abord, poser ensuite.
+- **Ordre insensible à la casse** : `sorted()` sur des `WindowsPath` ignore la casse
+  (`annexes/` avant `SKILL.md`). Le code trie sur les segments du chemin relatif
+  (`_skill_files` de `mcp_base.py`), qui reproduisent l'ordre POSIX.
+- **Copie privée de Git** (`tests/test_local_windows.py`) : chaque serveur à shell en
+  prépare une (environ 400 Mo). La fixture de session `git_copy_dir` pose
+  `MIAOU_LOCAL_GIT_COPY_DIR` sur un dossier commun à la session : une copie par
+  session, pas par test ; `box` attend sa fin. Deux tests y lancent eux-mêmes un Git
+  Bash Medium (`bash -c "read x"`) pour reproduire l'objet MSYS fermé au Low : la copie
+  démarre quand même, et sans elle le refus dit la cause.
+
+Banc pratiqué : un venv sur l'interpréteur réel (`python -m venv`, puis `uv pip install
+--python venv\Scripts\python.exe`), piloté par SSH. **Une session SSH n'est pas une
+session interactive** : `taskkill` y est refusé, même sur les processus du compte, et
+`test_timeout_kills_the_whole_group` ne peut y passer — il se rejoue en session
+interactive (`runas /user:<compte> "cmd /k <script>"`, sortie dans un fichier relu par
+SSH). Une fois le mode développeur activé (pour le test du lien symbolique), la suite ne
+démarre même plus en SSH : pytest crée des liens `…current` dans ses dossiers
+temporaires, et la session SSH refuse de les traverser (WinError 448, point de montage
+non approuvé), `--basetemp` compris. Le banc Windows est alors la session interactive
+seule.
 
 ### `tests/live_call.py` — appel réel d'un outil
 

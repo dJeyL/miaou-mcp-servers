@@ -35,7 +35,7 @@ from mcp_proxy import updater as up
 from mcp_proxy.app import build_app
 from mcp_proxy.layers import load_layers, resolve_chain
 from mcp_proxy.server import InFlight, build_proxy_server
-from tests.proxy_client import _BaseExceptionGroup, _single_cause
+from tests.proxy_client import _single_cause
 
 BASH = shutil.which("bash")
 SUPERVISE = _ROOT / "scripts" / "supervise.sh"
@@ -57,7 +57,7 @@ async def _rpc(server, method: str, params: dict | None = None, mode: str = "202
         async with Client(server, mode=mode) as client:
             request = types.Request[Any, str](method=method, params=params)
             return await client.session.send_request(request, TypeAdapter(dict[str, Any]))
-    except _BaseExceptionGroup as group:
+    except BaseExceptionGroup as group:
         cause = _single_cause(group)
         if cause is None:
             raise

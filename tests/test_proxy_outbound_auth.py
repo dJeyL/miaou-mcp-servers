@@ -9,7 +9,6 @@ Aucun test ne touche le réseau : on injecte plutôt qu'on ne stube HTTP
 """
 import json
 import os
-import stat
 import sys
 import time
 from pathlib import Path
@@ -27,6 +26,7 @@ for p in (_ROOT, _SERVERS):
 
 import mcp_proxy
 from tests.proxy_client import call_tool, list_tools
+from tests.secret_mode import assert_secret_mode
 from mcp_proxy import (
     UpstreamTokenStorage,
     build_client_info_override,
@@ -57,12 +57,12 @@ def test_tokens_path_is_beside_config_not_inside_it():
 
 def test_secret_file_is_created_with_restricted_mode(tmp_path):
     """0600 posé À LA CRÉATION, pas par un chmod après coup : entre le write
-    et le chmod, le refresh token serait lisible par tout le monde."""
+    et le chmod, le refresh token serait lisible par tout le monde. Sous
+    Windows, seule l'ACL du dossier protège le fichier (`tests/secret_mode.py`)."""
     target = tmp_path / "t.json"
     _write_secret_file(target, {"a": 1})
 
-    mode = stat.S_IMODE(target.stat().st_mode)
-    assert mode == 0o600
+    assert_secret_mode(target)
     assert json.loads(target.read_text()) == {"a": 1}
 
 
