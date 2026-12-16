@@ -936,6 +936,20 @@ MSYS_BLOCKED = (
 )
 
 
+def msys_blocked_message(copy_failed: str | None) -> str:
+    """Refus d'un démarrage bloqué. Copie privée en échec : le dire d'abord,
+    avec sa cause — c'est elle qui fait servir le bash d'origine. Pur."""
+    if not copy_failed:
+        return MSYS_BLOCKED
+    return (
+        f"Git Bash n'a pas pu démarrer en intégrité basse : la copie privée de Git du "
+        f"serveur a échoué ({copy_failed}), et l'installation d'origine, qui sert à sa "
+        f"place, est tenue par un programme de Git for Windows lancé normalement (un "
+        f"terminal Git Bash, par exemple). Commande non lancée ; fermer ces programmes, "
+        f"ou relancer le proxy pour retenter la copie, puis réessayer."
+    )
+
+
 def msys_blocked(code: int | None, stderr: bytes) -> bool:
     """Bash mort au démarrage sur l'espace d'objets MSYS fermé au Low. Pur."""
     if code is None or (code & 0xFFFFFFFF) != STATUS_DLL_INIT_FAILED:
@@ -974,6 +988,21 @@ def git_install_key(top: str) -> str:
 _COPY_NAME = re.compile(r"^[0-9a-f]{16}$")
 _PARTIAL_NAME = re.compile(r"^[0-9a-f]{16}\.partial-[0-9A-Za-z-]+$")
 
+# Renommage de la copie finie : un antivirus garde ouverts, le temps de les
+# analyser, des exécutables à peine écrits, et Windows refuse alors de renommer
+# le dossier qui les contient (WinError 5, constaté sur un poste d'entreprise
+# le 2026-12-16 : copie complète, renommage refusé). Quelques essais espacés,
+# puis la copie sert sous son nom partiel.
+_PUBLISH_DELAYS = (0.5, 1.0, 2.0, 4.0)
+# Copie partielle complète laissée par un renommage refusé : reprise sur place
+# (jamais renommée : un autre proxy peut s'en servir) une fois sa marque assez
+# vieille pour que son auteur ait fini ses essais de renommage.
+_ADOPT_AFTER_S = 60.0
+
+
+def _complete(path: str) -> bool:
+    return os.path.isfile(os.path.join(path, _COMPLETE))
+
 
 @dataclass
 class PrivateGit:
@@ -982,12 +1011,16 @@ class PrivateGit:
     celui d'origine sinon. Pendant la copie, `pending` dit qu'une commande est
     refusée pour l'instant ; en échec, le bash d'origine sert, et un démarrage
     bloqué est reconnu après coup (`msys_blocked`). Les copies d'autres
-    clefs (Git mis à jour) sont effacées une fois la nouvelle finie."""
+    clefs (Git mis à jour) sont effacées une fois la nouvelle finie. Renommage
+    final refusé (antivirus) : la copie sert sous son nom partiel, et les
+    démarrages suivants la reprennent sur place au lieu de recopier."""
 
     source_bash: str
     base: str
     log: Callable[[str], None] = lambda _msg: None
     copytree: Callable[..., Any] | None = None
+    replace: Callable[[str, str], Any] | None = None
+    sleep: Callable[[float], Any] = time.sleep
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _ready: str | None = None
     _pending: bool = False
@@ -1029,36 +1062,20 @@ class PrivateGit:
             key = git_install_key(top)
             dest = os.path.join(self.base, key)
             rel = os.path.relpath(self.source_bash, top)
-            if not os.path.isfile(os.path.join(dest, _COMPLETE)):
-                started = time.monotonic()
-                # Nom propre au processus : deux proxys (ou un proxy et une
-                # suite de tests) peuvent préparer la même copie en même temps.
-                # Et à l'instance : deux entrées `local` du même proxy
-                # préparent la même copie en même temps (relecture S4-8).
-                partial = f"{dest}.partial-{os.getpid()}-{secrets.token_hex(4)}"
-                if os.path.lexists(partial):
-                    shutil.rmtree(partial)
-                os.makedirs(self.base, exist_ok=True)
-                (self.copytree or shutil.copytree)(
-                    top, partial, symlinks=True,
-                    ignore=lambda d, names: [n for n in names if d == top and n.casefold() in _GIT_COPY_SKIP])
-                with open(os.path.join(partial, _COMPLETE), "w", encoding="utf-8") as f:
-                    f.write(top + "\n")
-                if os.path.lexists(dest) and not os.path.isfile(os.path.join(dest, _COMPLETE)):
-                    shutil.rmtree(dest)  # reste d'une copie sans marque : jamais utilisée
-                try:
-                    os.replace(partial, dest)
-                except OSError:
-                    if not os.path.isfile(os.path.join(dest, _COMPLETE)):
-                        raise
-                    shutil.rmtree(partial, ignore_errors=True)  # un autre processus a fini avant
-                self.log(f"copie privée de Git faite en {time.monotonic() - started:.1f} s : {dest}")
-            bash = os.path.join(dest, rel)
+            if _complete(dest):
+                root = dest
+            else:
+                root = self._adoptable(key)
+                if root is not None:
+                    self.log(f"copie privée de Git reprise sous son nom partiel : {root}")
+                else:
+                    root = self._prepare(top, dest)
+            bash = os.path.join(root, rel)
             if not os.path.isfile(bash):
                 raise OSError(f"bash absent de la copie : {bash}")
             with self._lock:
                 self._ready = bash
-            self._sweep(key)
+            self._sweep(key, keep=root)
         except (OSError, shutil.Error) as e:
             self.log(f"copie privée de Git en échec ({e}) : bash d'origine, refusé si un Git Bash tourne")
             with self._lock:
@@ -1067,21 +1084,100 @@ class PrivateGit:
             with self._lock:
                 self._pending = False
 
-    def _sweep(self, key: str) -> None:
+    def _prepare(self, top: str, dest: str) -> str:
+        """Copie sous un nom partiel, marquée, puis renommée en `dest` ; rend le
+        dossier qui sert. Copie en échec : le nom partiel est effacé."""
+        import shutil
+
+        started = time.monotonic()
+        # Nom propre au processus : deux proxys (ou un proxy et une suite de
+        # tests) peuvent préparer la même copie en même temps. Et à
+        # l'instance : deux entrées `local` du même proxy préparent la même
+        # copie en même temps (relecture S4-8).
+        partial = f"{dest}.partial-{os.getpid()}-{secrets.token_hex(4)}"
+        os.makedirs(self.base, exist_ok=True)
+        try:
+            (self.copytree or shutil.copytree)(
+                top, partial, symlinks=True,
+                ignore=lambda d, names: [n for n in names if d == top and n.casefold() in _GIT_COPY_SKIP])
+            with open(os.path.join(partial, _COMPLETE), "w", encoding="utf-8") as f:
+                f.write(top + "\n")
+        except BaseException:
+            shutil.rmtree(partial, ignore_errors=True)
+            raise
+        if os.path.lexists(dest) and not _complete(dest):
+            shutil.rmtree(dest)  # reste d'une copie sans marque : jamais utilisée
+        root = self._publish(partial, dest)
+        self.log(f"copie privée de Git faite en {time.monotonic() - started:.1f} s : {root}")
+        return root
+
+    def _publish(self, partial: str, dest: str) -> str:
+        """`partial` renommé en `dest`, essayé plusieurs fois si Windows le
+        refuse (fichiers tenus par un antivirus) ; `dest` fini par un autre
+        processus entre-temps : le sien sert. Refus persistant : `partial`
+        sert tel quel. Toute autre erreur : `partial` effacé, erreur levée."""
+        import shutil
+
+        replace = self.replace or os.replace
+        for delay in (*_PUBLISH_DELAYS, None):
+            try:
+                replace(partial, dest)
+                return dest
+            except OSError as e:
+                if _complete(dest):
+                    shutil.rmtree(partial, ignore_errors=True)  # un autre processus a fini avant
+                    return dest
+                if not isinstance(e, PermissionError):
+                    shutil.rmtree(partial, ignore_errors=True)
+                    raise
+                if delay is None:
+                    self.log(f"copie privée de Git non renommée ({e}) : servie sous son nom partiel")
+                    return partial
+                self.sleep(delay)
+        raise AssertionError("inatteignable")
+
+    def _adoptable(self, key: str) -> str | None:
+        """Copie partielle COMPLÈTE de cette clef, marquée depuis plus de
+        `_ADOPT_AFTER_S` (son auteur a fini de tenter le renommage), ou None."""
+        try:
+            names = sorted(os.listdir(self.base))
+        except OSError:
+            return None
+        for name in names:
+            path = os.path.join(self.base, name)
+            if not (_PARTIAL_NAME.match(name) and name.startswith(key + ".")) or os.path.islink(path):
+                continue
+            try:
+                age = time.time() - os.stat(os.path.join(path, _COMPLETE)).st_mtime
+            except OSError:
+                continue
+            if age >= _ADOPT_AFTER_S:
+                return path
+        return None
+
+    def _sweep(self, key: str, keep: str) -> None:
         """Copies FINIES d'autres clefs (Git mis à jour depuis : nom de clef ET
-        marque de fin) et copies partielles abandonnées depuis plus d'une heure
-        (nom de copie partielle) : effacées, au mieux (un fichier encore ouvert
-        par une commande d'un autre proxy reste). Rien d'autre n'est touché."""
+        marque de fin, sous son nom final ou partiel) et copies partielles
+        inachevées abandonnées depuis plus d'une heure : effacées, au mieux (un
+        fichier encore ouvert par une commande d'un autre proxy reste). Une
+        copie partielle complète de la clef courante reste : elle peut servir
+        sur place, ici ou à un autre proxy. Rien d'autre n'est touché."""
         import shutil
 
         for name in os.listdir(self.base):
             path = os.path.join(self.base, name)
-            if name == key or os.path.islink(path) or not os.path.isdir(path):
+            if name == key or path == keep or os.path.islink(path) or not os.path.isdir(path):
                 continue
             if _COPY_NAME.match(name):
-                if not os.path.isfile(os.path.join(path, _COMPLETE)):
+                if not _complete(path):
                     continue  # pas une copie à nous, ou une copie en cours de renommage
-            elif not (_PARTIAL_NAME.match(name) and not _younger_than(path, 3600)):
+            elif _PARTIAL_NAME.match(name):
+                if _complete(path):
+                    if name.startswith(key + "."):
+                        continue
+                elif _younger_than(path, 3600):
+                    continue
+            else:
                 continue
             shutil.rmtree(path, ignore_errors=True)
 

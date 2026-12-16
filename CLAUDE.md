@@ -512,8 +512,8 @@ lots — piège déjà payé côté MIAOU.
   `CREATE_SUSPENDED`, liste de handles, Job `KILL_ON_JOB_CLOSE`, `TerminateJobObject` puis
   tubes, échec = refus sans relance, F9), Git Bash `usr\bin\bash.exe` (`find_git_bash`) lancé depuis une
   COPIE privée de Git (`PrivateGit` : objet MSYS global fermé au Low dès qu'un Git Bash ordinaire
-  tourne, copie entière sous `%LOCALAPPDATA%\miaou-local\git-low`, clef = empreinte de `msys-2.0.dll` et `git.exe`, ménage limité à ses copies (S4-5),
-  refus pendant la préparation, `msys_blocked` en repli),
+  tourne, copie entière sous `%LOCALAPPDATA%\miaou-local\git-low`, clef = empreinte de `msys-2.0.dll` et `git.exe`, ménage limité à ses copies (S4-5), renommage refusé par un antivirus = copie servie sous son nom partiel puis reprise sur place (`_PUBLISH_DELAYS`, `_ADOPT_AFTER_S`),
+  refus pendant la préparation, `msys_blocked` en repli et `msys_blocked_message` qui nomme l'échec de la copie),
   commande passée par `MIAOU_LOCAL_COMMAND` (la ligne de commande MSYS la redécoupe),
   environnement Windows, étiquettes `LabelBook` (inventaire `labels.json` écrit avant,
   pose en tâche de fond et « étiquetage en cours », racine déjà Low jamais touchée,

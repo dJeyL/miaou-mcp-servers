@@ -488,6 +488,20 @@ def test_private_git_failure_falls_back_to_the_install(tmp_path):
     assert copy.bash == str(bash) and copy.pending() is None and "No space left" in (copy.failed or "")
 
 
+def test_private_git_failed_copy_leaves_no_partial(tmp_path):
+    """Copie interrompue : son nom partiel est effacé, pas laissé de 400 Mo."""
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+
+    def half(src, dst, **kw):
+        shutil.copytree(src, dst, **kw)
+        raise OSError(28, "No space left on device")
+
+    copy = win.PrivateGit(str(bash), str(base), copytree=half)
+    copy.start(background=False)
+    assert copy.failed and list(base.iterdir()) == []
+
+
 def test_private_git_pending_refuses_until_done(tmp_path):
     bash = _fake_git(tmp_path / "Git")
     gate, entered = threading.Event(), threading.Event()
@@ -1219,6 +1233,152 @@ def test_private_git_partial_names_differ_per_instance(tmp_path):
     for _ in range(2):
         win.PrivateGit(str(bash), str(tmp_path / f"b{len(calls)}"), copytree=_counting(calls)).start(background=False)
     assert Path(calls[0]).name != Path(calls[1]).name
+
+
+def _refusing(times: int | None, calls: list[tuple[str, str]]):
+    """`os.replace` refusé `times` fois (None : toujours), comme Windows quand
+    un antivirus tient des fichiers de la copie à peine écrite."""
+    def replace(src, dst):
+        calls.append((src, dst))
+        if times is None or len(calls) <= times:
+            raise PermissionError(13, "Accès refusé", src, None, 5, dst)
+        os.replace(src, dst)
+    return replace
+
+
+def test_private_git_rename_refused_then_accepted(tmp_path):
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+    calls: list[tuple[str, str]] = []
+    slept: list[float] = []
+    copy = win.PrivateGit(str(bash), str(base), replace=_refusing(2, calls), sleep=slept.append)
+    copy.start(background=False)
+    key = win.git_install_key(str(tmp_path / "Git"))
+    assert copy.failed is None and copy.bash == str(base / key / "usr" / "bin" / "bash.exe")
+    assert len(calls) == 3 and slept == list(win._PUBLISH_DELAYS[:2])
+    assert sorted(p.name for p in base.iterdir()) == [key]
+
+
+def test_private_git_rename_always_refused_serves_the_partial(tmp_path):
+    """Constaté sur un poste d'entreprise : copie complète, renommage refusé
+    (WinError 5), et le bash d'origine servait — bloqué par tout Git Bash
+    ouvert, `scripts/supervise.sh` compris. La copie sert sous son nom
+    partiel, et le ménage la garde."""
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+    calls: list[tuple[str, str]] = []
+    slept: list[float] = []
+    copy = win.PrivateGit(str(bash), str(base), replace=_refusing(None, calls), sleep=slept.append)
+    copy.start(background=False)
+    [partial] = list(base.iterdir())
+    assert win._PARTIAL_NAME.match(partial.name) and (partial / win._COMPLETE).is_file()
+    assert copy.failed is None and copy.bash == str(partial / "usr" / "bin" / "bash.exe")
+    assert len(calls) == len(win._PUBLISH_DELAYS) + 1 and slept == list(win._PUBLISH_DELAYS)
+
+
+@windows_only
+def test_win_private_git_rename_refused_by_an_open_file(tmp_path):
+    """Le refus réel, et non simulé : un fichier de la copie tenu ouvert (comme
+    par un antivirus qui l'analyse) fait refuser par Windows le renommage du
+    dossier qui le contient. La copie sert sous son nom partiel ; un démarrage
+    suivant la reprend sur place."""
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+    held: list[Any] = []
+    renames: list[str] = []
+
+    def copy_and_hold(src, dst, **kw):
+        shutil.copytree(src, dst, **kw)
+        held.append(open(os.path.join(dst, "usr", "bin", "bash.exe"), "rb"))  # sans partage de suppression
+
+    def replace(src, dst):
+        try:
+            os.replace(src, dst)
+        except OSError as e:
+            renames.append(f"{type(e).__name__}:{getattr(e, 'winerror', None)}")
+            raise
+
+    try:
+        copy = win.PrivateGit(str(bash), str(base), copytree=copy_and_hold, replace=replace, sleep=lambda _s: None)
+        copy.start(background=False)
+    finally:
+        for f in held:
+            f.close()
+    [partial] = list(base.iterdir())
+    assert renames == ["PermissionError:5"] * (len(win._PUBLISH_DELAYS) + 1)
+    assert copy.failed is None and copy.bash == str(partial / "usr" / "bin" / "bash.exe")
+    old = time.time() - win._ADOPT_AFTER_S - 5
+    os.utime(partial / win._COMPLETE, (old, old))
+    calls: list[str] = []
+    again = win.PrivateGit(str(bash), str(base), copytree=_counting(calls))
+    again.start(background=False)
+    assert calls == [] and again.bash == copy.bash
+
+
+def test_private_git_other_rename_error_is_a_failure(tmp_path):
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+
+    def replace(src, dst):
+        raise OSError(28, "No space left on device")
+
+    copy = win.PrivateGit(str(bash), str(base), replace=replace, sleep=lambda _s: None)
+    copy.start(background=False)
+    assert copy.bash == str(bash) and "No space left" in (copy.failed or "") and list(base.iterdir()) == []
+
+
+def _left_partial(base: Path, key: str, age_s: float, name: str = "partial-1-aa") -> Path:
+    partial = base / f"{key}.{name}"
+    (partial / "usr" / "bin").mkdir(parents=True)
+    (partial / "usr" / "bin" / "bash.exe").write_bytes(b"bash")
+    (partial / win._COMPLETE).write_text("x")
+    old = time.time() - age_s
+    os.utime(partial / win._COMPLETE, (old, old))
+    return partial
+
+
+def test_private_git_complete_partial_is_reused_in_place(tmp_path):
+    """Copie partielle complète d'un démarrage précédent : reprise telle
+    quelle, sans recopier ni renommer (un autre proxy peut s'en servir)."""
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+    key = win.git_install_key(str(tmp_path / "Git"))
+    partial = _left_partial(base, key, win._ADOPT_AFTER_S + 5)
+    calls: list[str] = []
+    renames: list[tuple[str, str]] = []
+    copy = win.PrivateGit(str(bash), str(base), copytree=_counting(calls), replace=_refusing(0, renames))
+    copy.start(background=False)
+    assert calls == [] and renames == [] and copy.bash == str(partial / "usr" / "bin" / "bash.exe")
+    assert sorted(p.name for p in base.iterdir()) == [partial.name]
+
+
+def test_private_git_fresh_partial_is_not_reused(tmp_path):
+    """Marque trop récente : son auteur tente peut-être encore de la renommer."""
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+    key = win.git_install_key(str(tmp_path / "Git"))
+    fresh = _left_partial(base, key, 0)
+    calls: list[str] = []
+    copy = win.PrivateGit(str(bash), str(base), copytree=_counting(calls))
+    copy.start(background=False)
+    assert len(calls) == 1 and copy.bash == str(base / key / "usr" / "bin" / "bash.exe")
+    assert sorted(p.name for p in base.iterdir()) == sorted([key, fresh.name])  # gardée : elle sert peut-être
+
+
+def test_private_git_sweep_drops_complete_partials_of_old_keys(tmp_path):
+    bash = _fake_git(tmp_path / "Git")
+    base = tmp_path / "base"
+    old = _left_partial(base, "fedcba9876543210", 0)
+    win.PrivateGit(str(bash), str(base)).start(background=False)
+    key = win.git_install_key(str(tmp_path / "Git"))
+    assert not old.exists() and sorted(p.name for p in base.iterdir()) == [key]
+
+
+def test_msys_blocked_message_names_the_failed_copy():
+    assert win.msys_blocked_message(None) == win.MSYS_BLOCKED
+    text = win.msys_blocked_message("[WinError 5] Accès refusé")
+    assert "copie privée de Git du serveur a échoué ([WinError 5] Accès refusé)" in text
+    assert "relancer le proxy" in text
 
 
 def test_private_git_key_follows_git_exe(tmp_path):

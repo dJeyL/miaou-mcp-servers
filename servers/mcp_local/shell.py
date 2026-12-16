@@ -862,7 +862,8 @@ class Shell:
         if win.msys_blocked(code, bytes(stderr.head)):
             # Bash mort avant d'avoir rien exécuté : un refus qui dit la cause,
             # pas un code de sortie brut.
-            raise ShellError(win.MSYS_BLOCKED)
+            raise ShellError(win.msys_blocked_message(
+                self.private_git.failed if self.private_git is not None else None))
         return code, code is None, stdout, stderr
 
 

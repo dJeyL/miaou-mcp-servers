@@ -1594,11 +1594,21 @@ l'approbation :
   préparée sous un nom propre au processus ET à l'instance (S4-8 : deux entrées `local`
   du même proxy) puis renommée, marque `.miaou-complete`
   écrite avant : une copie sans marque n'est jamais utilisée ; deux processus qui la
-  préparent ensemble gardent celle qui a fini la première. PATH : `usr\bin`,
+  préparent ensemble gardent celle qui a fini la première. Renommage final refusé
+  (WinError 5, constaté le 2026-12-16 sur un poste d'entreprise : copie complète, un
+  antivirus tient encore des exécutables à peine écrits) : quatre nouveaux essais espacés
+  (`_PUBLISH_DELAYS`, ~7,5 s), puis la copie sert sous son nom partiel ; un démarrage
+  suivant reprend sur place, sans recopier ni renommer, une copie partielle COMPLÈTE de
+  la clef dont la marque a plus de `_ADOPT_AFTER_S` (60 s : son auteur a fini ses
+  essais) — jamais renommée, un autre proxy peut s'en servir —, et le ménage la garde
+  (celles d'autres clefs partent). Copie interrompue : nom partiel effacé aussitôt.
+  Avant, le renommage refusé faisait servir le bash d'origine, bloqué par tout Git Bash
+  ouvert, `supervise.sh` compris. PATH : `usr\bin`,
   `mingw64\bin` et `cmd` de la COPIE, et aucun dossier de l'installation d'origine (un
   outil MSYS d'origine buterait sur le même objet). Copie en échec : bash d'origine, et
   un démarrage bloqué est reconnu après coup (`msys_blocked` : code 0xC0000142 et ce
-  stderr) et rendu en refus qui dit la cause (`MSYS_BLOCKED`), jamais en code brut.
+  stderr) et rendu en refus qui dit la cause (`msys_blocked_message` : l'échec de la
+  copie et son motif d'abord, s'il y en a un), jamais en code brut.
   Non mesuré : session interactive (mesuré en SSH, où l'objet est le même, global).
 - **Étiquettes** (F5, `LabelBook`) : un processus Low n'écrit que dans un objet étiqueté
   Low. Sont étiquetées Low `(OI)(CI)` les racines écrivables (plafond au-dessus de
