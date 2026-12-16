@@ -1160,7 +1160,9 @@ Famille « remote » (`git_push`, `git_clone`) : approbation dans TOUS les modes
 
 - `git_init(path)` : dossier existant, pas déjà la racine d'un dépôt (imbriqué : dit).
 - `git_add(path, paths)` : `paths` relatifs au dépôt ou absolus, chacun par la garde,
-  interdits exclus par pathspec ; la question liste les fichiers (`add --dry-run`). Un
+  interdits exclus par pathspec ; la question liste les fichiers (`add --dry-run`), chacun
+  avec sa lettre (`A`, `M` s'il est déjà dans l'index — `ls-files` —, `D` pour un
+  `remove '…'`). Un
   lien symbolique s'indexe comme lien (git stocke sa cible en texte) : jugé sur son
   dossier résolu et son propre nom, pas sur sa cible, fût-elle hors des racines.
 - `git_commit(path, message)` : ce qui est indexé (refus si rien, refus si un interdit

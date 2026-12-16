@@ -309,16 +309,30 @@ class GitWriter:
         specs, shown = self._pathspecs(top, paths)
         argv = ["add", "--", *specs]
         preview = self._git(top, ["add", "--dry-run", "--ignore-missing", "--", *specs], user_filters=True)
-        files = [line[len("add '"):-1] if line.startswith("add '") else line for line in preview.split("\n") if line]
+        # Lettre d'état comme la carte d'un commit : D pour un `remove '…'`
+        # (fichier supprimé du disque), M pour un fichier déjà dans l'index,
+        # A sinon. Une ligne d'une autre forme passe telle quelle, sans lettre.
+        indexed = set(self._git(top, ["ls-files", "-z", "--cached", "--", *specs]).split("\x00"))
+        pairs: list[tuple[str, str]] = []
+        for line in preview.split("\n"):
+            if line.startswith("add '") and line.endswith("'") and len(line) > len("add ''"):
+                rel = line[len("add '"):-1]
+                pairs.append(("M" if rel in indexed else "A", rel))
+            elif line.startswith("remove '") and line.endswith("'") and len(line) > len("remove ''"):
+                pairs.append(("D", line[len("remove '"):-1]))
+            elif line:
+                pairs.append(("", line))
+        files = [rel for _, rel in pairs]
+        lines = [f"{status}  {rel}" if status else rel for status, rel in pairs]
         details = [f"Dépôt : {show(top)}", "Chemins demandés : " + ", ".join(shown)]
-        details += ["Fichiers indexés :"] + [f"  {f}" for f in _cap_lines(files)] if files else ["Rien à indexer (déjà à jour)."]
+        details += ["Fichiers indexés :"] + [f"  {f}" for f in _cap_lines(lines)] if lines else ["Rien à indexer (déjà à jour)."]
 
         def runner() -> str:
             self._git(top, argv, user_filters=True)
             return f"Indexé dans {show(top)} : {len(files)} fichier(s)"
 
         return GitPlan("git_add", [root], top, argv, details, "", [top], runner=runner,
-                       card={"requested": shown, "files": files})
+                       card={"requested": shown, "files": [{"status": status, "path": rel} for status, rel in pairs]})
 
     def plan_commit(self, raw: str, message_: str) -> GitPlan:
         root, top = self._repo(raw)

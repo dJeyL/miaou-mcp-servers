@@ -522,7 +522,9 @@ maquette de MIAOU (R8, 2026-12-12), tous les gestes : `operation` (nom de l'outi
 sans usage pour le client). Fichiers : `paths`, `diff` (unifié, coupé à 64 000
 caractères), `before_sha256`/`after_sha256` (`null` : absent), `size` (après
 l'écriture), `created_dirs`. Git : `command` (argv, URL masquée), `repository` ; `git_init` :
-`path`, `nested_in` ; `git_add` : `requested`, `files` ; `git_commit` : `branch`,
+`path`, `nested_in` ; `git_add` : `requested`, `files` (`{status, path}` comme un commit :
+`A` nouveau, `M` déjà indexé, `D` supprimé du disque ; chemins nus avant le 2026-12-16,
+que MIAOU accepte encore) ; `git_commit` : `branch`,
 `message`, `files` (`{status, path}`), `tree` (arbre de l'index à la question, `git
 write-tree` : un contenu ré-indexé depuis fait refuser le commit, seconde relecture n° 7 ;
 MIAOU le montre au « Détail technique »), `hooks`, `hooks_in_worktree`, `hooks_sandboxed`

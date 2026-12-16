@@ -1468,6 +1468,23 @@ def test_push_question_lists_a_subject_with_a_line_separator_once(repo, remote, 
     assert len(listed) == 1, listed
 
 
+def test_add_card_letters_each_file_like_a_commit(repo):
+    """Carte de `git_add` : lettre d'état par fichier, comme celle d'un commit.
+    M pour un fichier déjà indexé, A pour un nouveau, D pour un supprimé —
+    `git add --dry-run` rend ce dernier en `remove '…'`, qui passait tel quel."""
+    (repo / "b.txt").write_bytes(b"b\n")
+    git(repo, "add", "b.txt")
+    git(repo, "commit", "-q", "-m", "b")
+    (repo / "a.txt").write_bytes(b"deux\n")
+    (repo / "b.txt").unlink()
+    (repo / "c.txt").write_bytes(b"c\n")
+    plan = mcp_local.LocalServer({"roots": [{"path": str(repo)}]}).gitwriter.plan_add(str(repo), ["."])
+    assert sorted(plan.card["files"], key=lambda f: f["path"]) == [
+        {"status": "M", "path": "a.txt"}, {"status": "D", "path": "b.txt"}, {"status": "A", "path": "c.txt"}]
+    listed = plan.details[plan.details.index("Fichiers indexés :") + 1:]
+    assert sorted(listed) == ["  A  c.txt", "  D  b.txt", "  M  a.txt"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="U+2028 dans un nom : non testé sous NTFS")
 def test_add_question_lists_a_name_with_a_line_separator_once(repo):
     """Seconde relecture, n° 1 : même coupe dans la liste de `git add`
