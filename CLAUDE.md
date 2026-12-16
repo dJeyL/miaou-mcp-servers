@@ -49,7 +49,7 @@ miaou-mcp-servers/
 │   ├── lifecycle.py      # extension miaou/lifecycle (lot AV) : status (config relue), restart (sortie en 43), ProcessIdentity partagée avec les secrets
 │   └── entry.py          # CLI, main(), serve_http (redémarrage sur SIGUSR1 — sortie en 43 sous superviseur —, ExitRequest : 42 après mise à jour, 43 sur miaou/lifecycle/restart)
 ├── scripts/
-│   └── supervise.sh      # superviseur bash : relance sur 42 et 43 (SIGUSR1 ou miaou/lifecycle/restart), pose MIAOU_PROXY_SUPERVISED=1 et MIAOU_PROXY_RESTART_BY_EXIT=1
+│   └── supervise.sh      # superviseur bash : relance sur 42 et 43 (SIGUSR1 ou miaou/lifecycle/restart), pose MIAOU_PROXY_SUPERVISED=1, MIAOU_PROXY_RESTART_BY_EXIT=1 et UV_SYSTEM_CERTS=1 (sauf valeur déjà posée)
 ├── miaou_dist/           # copie du dist/ de MIAOU pour l'image Docker — versionné VIDE (.gitkeep) ; contenu NON gitignoré, pour qu'un fork y versionne MIAOU — ne pas le committer ici
 ├── dev_auth_server.py    # serveur d'autorisation OAuth de DÉVELOPPEMENT (jamais en prod)
 ├── servers/

@@ -274,7 +274,12 @@ l'emporte, seule la relance par `uv run` installant les dépendances. Le proxy n
 relance jamais lui-même.
 
 **`scripts/supervise.sh`** (bash : macOS, Linux, Git Bash). Pose
-`MIAOU_PROXY_SUPERVISED=1` et `MIAOU_PROXY_RESTART_BY_EXIT=1`, relance tant que la
+`MIAOU_PROXY_SUPERVISED=1` et `MIAOU_PROXY_RESTART_BY_EXIT=1`, et `UV_SYSTEM_CERTS=1`
+si elle n'est pas posée (uv vérifie TLS contre le magasin du système : une relance qui
+télécharge passe derrière un proxy d'entreprise à autorité interne ; variable plutôt
+qu'option `--system-certs`, pour couvrir la commande passée en argument et les uv lancés
+par le proxy, et parce qu'un uv qui ne la connaît pas l'ignore au lieu d'échouer
+[choix]), relance tant que la
 commande sort en 42 (mise à jour) ou 43 (SIGUSR1, `miaou/lifecycle/restart`), rend tout autre code tel quel (0 au
 Ctrl-C). Exécuté, il relance la commande donnée (`uv run --directory
 <clone> mcp_proxy` sans argument) ; sourcé, `miaou_supervise <fonction> [args…]` rappelle

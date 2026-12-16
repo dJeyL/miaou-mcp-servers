@@ -12,6 +12,13 @@
 # MIAOU_PROXY_RESTART_BY_EXIT=1 : sans elle, le proxy ne sort pas en 43 et
 # s'exec comme hors supervision — c'est ce qui garde en vie un proxy mis à
 # jour sous un superviseur plus ancien, qui ne relance que sur 42.
+# Pose enfin UV_SYSTEM_CERTS=1 si elle n'est pas déjà posée : uv vérifie alors
+# TLS contre le magasin de certificats du système, comme le navigateur, et une
+# relance qui télécharge des dépendances passe derrière un proxy d'entreprise
+# qui inspecte TLS avec sa propre autorité. Variable et non option
+# `--system-certs` : elle couvre aussi la commande passée en argument et les
+# uv lancés par le proxy, et un uv trop ancien pour la connaître l'ignore au
+# lieu de refuser de démarrer.
 #
 # Bash seulement (macOS, Linux, Git Bash sous Windows). Deux usages :
 #
@@ -51,6 +58,7 @@ miaou_supervise() {
     local launch="$1" code updated=0
     shift
     export MIAOU_PROXY_SUPERVISED=1 MIAOU_PROXY_RESTART_BY_EXIT=1
+    export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-1}"
     while :; do
         "$launch" "$@"
         code=$?

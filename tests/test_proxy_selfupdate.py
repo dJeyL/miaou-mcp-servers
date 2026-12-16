@@ -975,6 +975,23 @@ def test_supervise_relaunches_on_42_and_43_only(tmp_path, codes, final):
 
 
 @needs_bash
+@pytest.mark.parametrize("preset, seen", [(None, "1"), ("0", "0"), ("true", "true")])
+def test_supervise_asks_uv_for_the_system_certificates(tmp_path, preset, seen):
+    """UV_SYSTEM_CERTS=1 posée pour la commande (relance derrière un proxy
+    d'entreprise à autorité interne), sans écraser une valeur déjà posée."""
+    script = tmp_path / "fake_proxy.sh"
+    script.write_text(f'#!/bin/bash\necho "${{UV_SYSTEM_CERTS-unset}}" > "{tmp_path}/seen"\n')
+    script.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "UV_SYSTEM_CERTS"}
+    if preset is not None:
+        env["UV_SYSTEM_CERTS"] = preset
+    done = subprocess.run([BASH, str(SUPERVISE), str(script)], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0
+    assert (tmp_path / "seen").read_text().strip() == seen
+
+
+@needs_bash
 def test_supervise_points_to_the_rollback_after_a_failed_restart(tmp_path):
     fake = _countdown(tmp_path, [42, 1])
     done = subprocess.run([BASH, str(SUPERVISE), str(fake)],
