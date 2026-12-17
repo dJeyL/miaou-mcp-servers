@@ -55,7 +55,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from pydantic import Field
 
-from mcp_base import MiaouMCPBase
+from mcp_base import MiaouMCPBase, server_log
 
 from . import approval as _approval
 from .approval import ApproveCommand, ApproveOnce, ApproveOrGrant, Gate, MetaElicit, Nonces, question_meta
@@ -188,11 +188,11 @@ def remove_orphan_labels(ops: Any = None, background: bool = True, windows: bool
     if hold is None:
         # Seconde relecture, n° 12 : un proxy en service tient l'inventaire ;
         # ses étiquettes ne sont pas orphelines. [choix, rien retiré]
-        print(f"miaou-local : étiquettes non retirées : {INVENTORY_BUSY}", file=sys.stderr)
+        server_log(f"miaou-local : étiquettes non retirées : {INVENTORY_BUSY}", "WARNING")
         return None
     book = LabelBook(path, [], windows_protected(os.path.expanduser("~"), os.environ),
                      realpath(os.path.join(state_dir(), "work")), is_within, ops=ops,
-                     log=lambda msg: print(f"miaou-local : {msg}", file=sys.stderr),
+                     log=lambda msg: server_log(f"miaou-local : {msg}"),
                      hold=hold, release_when_done=True)
     book.start(background=background)
     return book
@@ -377,13 +377,13 @@ class LocalServer(MiaouMCPBase):
         self.git_enabled = self.local.families["git"] and self.git is not None
         if self.local.families["git"] and self.git is None:
             where = self.local.git_path or "PATH"
-            print(f"miaou-local : git introuvable ({where}), famille git désactivée", file=sys.stderr)
+            server_log(f"miaou-local : git introuvable ({where}), famille git désactivée", "WARNING")
             if not self.local.families["fs"] and not shell_on:
                 raise LocalConfigError(f"git introuvable ({where}) et famille fs désactivée : aucun outil")
         if self.shell_off_reason is not None:
             # Pas d'outil sans config fonctionnelle (E8) : la famille tombe,
             # les autres restent ; seule, elle fait échouer l'init. [choix]
-            print(f"miaou-local : famille shell désactivée : {self.shell_off_reason}", file=sys.stderr)
+            server_log(f"miaou-local : famille shell désactivée : {self.shell_off_reason}", "WARNING")
             if not self.local.families["fs"] and not self.git_enabled:
                 raise LocalConfigError(f"famille shell : {self.shell_off_reason} ; aucune autre famille active")
         if self.local.families["fs"]:
@@ -437,7 +437,7 @@ class LocalServer(MiaouMCPBase):
             # Seconde relecture, n° 12 : ni pose ni retrait sur l'inventaire
             # d'un autre proxy ; sans étiquettes gérées, toute commande est
             # refusée (`windows_ready`), avec ce motif. [choix, échoue fermé]
-            print(f"miaou-local : étiquettes non gérées : {INVENTORY_BUSY}", file=sys.stderr)
+            server_log(f"miaou-local : étiquettes non gérées : {INVENTORY_BUSY}", "WARNING")
             if self.shell is not None:
                 self.shell.labels_refusal = INVENTORY_BUSY
             return None
@@ -446,7 +446,7 @@ class LocalServer(MiaouMCPBase):
         protected = windows_protected(os.path.expanduser("~"), os.environ)
         work = self.shell.work_root if self.shell is not None else realpath(os.path.join(state_dir(), "work"))
         book = LabelBook(path, targets, protected, work, is_within,
-                         log=lambda msg: print(f"miaou-local : {msg}", file=sys.stderr), hold=hold)
+                         log=lambda msg: server_log(f"miaou-local : {msg}"), hold=hold)
         book.start()
         return book
 
@@ -465,7 +465,7 @@ class LocalServer(MiaouMCPBase):
         base = os.environ.get("MIAOU_LOCAL_GIT_COPY_DIR") or os.path.join(
             os.environ.get("LOCALAPPDATA") or state_dir(), "miaou-local", "git-low")
         copy = PrivateGit(self.bash, base,
-                          log=lambda msg: print(f"miaou-local : {msg}", file=sys.stderr))
+                          log=lambda msg: server_log(f"miaou-local : {msg}"))
         copy.start()
         return copy
 
@@ -1186,7 +1186,7 @@ class LocalServer(MiaouMCPBase):
         families = [f for f in ("fs", "git") if (self.local.families[f] if f == "fs" else self.git_enabled)]
         if self.shell is not None:
             families.append(f"shell ({self.sandbox.kind or self.sandbox.fallback})")
-        print(f"{self.mcp.name} : racines {roots} ; familles {', '.join(families)}", file=sys.stderr)
+        server_log(f"{self.mcp.name} : racines {roots} ; familles {', '.join(families)}")
 
 
 # MCPServer → LocalServer : `miaou_local_status` part de l'instance que le

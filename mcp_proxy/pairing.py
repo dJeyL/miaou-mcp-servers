@@ -44,7 +44,7 @@ from typing import Any, Callable
 import mcp.types as types
 from mcp.shared.exceptions import MCPError
 
-from .logging import _log
+from .logging import _log, highlight
 
 HEADER = "miaou-local-key"
 PAIR_METHOD = "miaou/local/pair"
@@ -177,7 +177,7 @@ class Pairing:
         state = (f"{self.paired_count} navigateur(s) déjà appairé(s)" if self._digests
                  else "aucun navigateur appairé")
         self._log(
-            f"Appairage de MIAOU (serveur local) : code {show_code(self.code)} — à saisir dans MIAOU "
+            f"Appairage de MIAOU (serveur local) : code {highlight(show_code(self.code))} — à saisir dans MIAOU "
             f"quand il le demande ({state})."
         )
 

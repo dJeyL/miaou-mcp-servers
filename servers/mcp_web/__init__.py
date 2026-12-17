@@ -77,7 +77,7 @@ from mcp import types
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
-from mcp_base import MiaouMCPBase, utf8_console
+from mcp_base import MiaouMCPBase, server_log, utf8_console
 
 from . import cache as web_cache
 from .cache import CacheMiss
@@ -739,7 +739,7 @@ class WebServer(MiaouMCPBase):
         line = self.search_chain.summary()
         if not self.fetch_enabled:
             line += "; fetch_* désactivés (config fetch: false)"
-        print(f"{self.mcp.name} : {line}", file=sys.stderr)
+        server_log(f"{self.mcp.name} : {line}")
 
 
 def build(config: dict | None = None) -> MCPServer:

@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 import mcp.types as types
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
-from .logging import _log
+from .logging import _log, _warn
 from .volatile import mask
 
 
@@ -282,11 +282,10 @@ class InProcessUpstream(Upstream):
             server = build_fn(self._config)
         else:
             if self._already_imported:
-                print(
-                    f"Attention : module '{self._module_name}' réutilisé par plusieurs "
+                _warn(
+                    f"module '{self._module_name}' réutilisé par plusieurs "
                     f"entrées inprocess sans build(config) — même instance MCPServer "
-                    f"partagée (env figé au premier import).",
-                    file=sys.stderr,
+                    f"partagée (env figé au premier import)."
                 )
             server = getattr(module, "mcp", None)
         if server is None:

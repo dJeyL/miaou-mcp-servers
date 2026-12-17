@@ -88,7 +88,8 @@ Trois chemins d'application distincts selon le type d'upstream :
 mcp_proxy/ (paquet, à la racine du projet)
 ├── __init__.py    ajoute servers/ à sys.path, PUIS ré-exporte la surface publique
 │                  (l'ordre compte : les sous-modules importent mcp_base)
-├── logging.py     _log — sans dépendance interne, pour rester importable de partout
+├── logging.py     _log, _warn, _error, formateurs d'uvicorn et de --debug-auth — sans
+│                  dépendance interne, pour rester importable de partout
 ├── contract.py    AUTHORIZATION_REQUIRED, authorize_path(), AuthorizationRequired
 │                  — ce que server et auth_out nomment tous deux ; posé ici, leur
 │                    dépendance reste à sens unique (pas de cycle entre eux)
@@ -448,6 +449,31 @@ certains clients MCP ne suivent pas les redirections sur POST/DELETE. Le wrapper
 sans redirection.
 
 
+### Journal : couleurs et horodatage (`logging.py`)
+
+Quatre écrivains partagent la console : le proxy (`_log`, `_warn`, `_error`), uvicorn
+(`uvicorn_log_config()`, passé à chaque `uvicorn.Config`, serveur d'autorisation de
+développement compris), les bibliothèques qui remontent à la racine du logging
+(`log_libraries`, posé par `main()` avant le premier `MCPServer`, qui installerait sinon son
+propre handler au message nu) et les traces de `--debug-auth` (`DebugFormatter`). Les quatre suivent
+la même règle de couleur — un terminal, et `$NO_COLOR` absente ou vide —, jugée par flux :
+uvicorn écrit ses lignes d'accès sur stdout, le reste va sur stderr. `highlight(texte)` met en
+vidéo inverse ce que l'opérateur doit recopier (le code d'appairage).
+
+**Horodatage** : clef `log_timestamps` (`configwatch.resolve_log_timestamps`, booléen strict,
+absente ou `null` = `false`), surchargée par `--log-timestamps`/`--no-log-timestamps`. Heure
+locale, au format par défaut du module `logging`. L'état est lu à chaque ligne et non à la
+construction d'un formateur : `--debug-auth` pose le sien avant la lecture de la config. Ce
+qui s'écrit avant cette lecture (config illisible, fichier `.json` ignoré) n'est daté que par
+l'option. Ne le sont jamais : les lignes suivantes d'un message (trace Python), les blocs à
+copier (lien d'autorisation, bannière du serveur de développement) et le stderr d'un
+upstream stdio, hérité tel quel.
+
+**Lignes d'un serveur inprocess** : `mcp_base.server_log(message, level)`, jamais un `print`.
+`main()` y pose `log_server_line` (`set_log_sink`), et la ligne prend le format du journal ;
+en autonome, elle sort nue sur stderr, comme avant.
+
+
 ### Redémarrage à la demande (extension `miaou/lifecycle`, lot AV)
 
 Le proxy dit si sa config a changé depuis son démarrage, et se redémarre à la demande
@@ -471,7 +497,7 @@ chaîne par défaut relative au dossier courant) et relue dans un thread ; rien 
 par empreinte est bornée (`VALIDATION_CACHE_MAX`, la plus ancienne sort d'abord).
 
 **Validation partagée.** `prepare_config(loaded, options)` est la suite de `main()` après
-la lecture des couches : hôte et port, `miaou_dist`, `self_update`, `lifecycle`, `--with-dev-auth`,
+la lecture des couches : hôte et port, `miaou_dist`, `self_update`, `lifecycle`, `log_timestamps`, `--with-dev-auth`,
 auth entrante, `build_upstreams`, `build_upstream_authorizers`. `main()` l'appelle ; la
 validation la rejoue, avec les mêmes `LaunchOptions` (surcharges de la ligne de commande),
 et substitue les `${VAR}` contre l'environnement du démarrage, recopié en tête de

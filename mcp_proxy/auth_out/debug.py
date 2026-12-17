@@ -11,7 +11,7 @@ import sys
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from ..logging import _log
+from ..logging import DebugFormatter, _log
 
 
 _SENSITIVE_QUERY_KEYS = (
@@ -101,7 +101,7 @@ def enable_auth_debug() -> None:
             return True
 
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(logging.Formatter("DEBUG:    %(name)s %(message)s"))
+    handler.setFormatter(DebugFormatter())
     handler.addFilter(_RedactingFilter())
     handler.setLevel(logging.DEBUG)
 

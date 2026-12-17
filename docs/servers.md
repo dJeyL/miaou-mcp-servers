@@ -491,7 +491,7 @@ entrée). Règles de `build_chain` :
 - un nom inconnu ou répété lève aussi `SearchConfigError` : une faute de frappe qui
   désactiverait un moteur en silence serait pire.
 
-`build()` imprime sur stderr la chaîne active et les moteurs écartés
+`build()` journalise (`server_log`) la chaîne active et les moteurs écartés
 (`miaou-web : recherche via brave → ddg ; images via brave; ollama écarté (…)`), de
 même que le lancement standalone. Le singleton du module, construit sans config,
 lit l'ordre par défaut et les clefs de l'environnement ; il ne peut pas lever, `ddg`

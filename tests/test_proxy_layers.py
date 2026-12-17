@@ -656,7 +656,7 @@ def test_migrate_local_failed_write_leaves_the_original_and_no_leftovers(tmp_pat
         raise OSError("disque plein")
 
     monkeypatch.setattr(layers_mod.os, "replace", boom)
-    # En `ValueError` : `main()` l'affiche en une ligne « Erreur : » au lieu
+    # En `ValueError` : `main()` l'affiche en une ligne `ERROR:` au lieu
     # d'une trace Python (WinError 5 d'un antivirus, passe 3.12 sous Windows).
     with pytest.raises(ValueError, match="n'a pas pu être remplacé .disque plein.") as info:
         migrate_local([base, local], local)
@@ -670,7 +670,7 @@ def test_migrate_local_failed_write_leaves_the_original_and_no_leftovers(tmp_pat
 
 def test_migrate_config_flag_reports_a_locked_file_in_one_line(tmp_path, monkeypatch, capsys):
     """Le vrai `main()` : fichier tenu ouvert (WinError 5 sous Windows) →
-    « Erreur : … » et sortie en 1, pas de trace ; fichier et reprise intacts."""
+    ligne `ERROR:` et sortie en 1, pas de trace ; fichier et reprise intacts."""
     _write(tmp_path / "config.defaults.json", {"port": 1})
     local = _write(tmp_path / "config.json", {"port": 1, "x": 2})
     original = local.read_text()
@@ -685,7 +685,7 @@ def test_migrate_config_flag_reports_a_locked_file_in_one_line(tmp_path, monkeyp
         entry.main()
     assert exc.value.code == 1
     err = capsys.readouterr().err
-    assert err.startswith("Erreur : ") and "(Accès refusé)" in err and "relancer --migrate-config" in err
+    assert err.startswith("ERROR:    ") and "(Accès refusé)" in err and "relancer --migrate-config" in err
     assert "Traceback" not in err
     assert local.read_text() == original
     assert not (tmp_path / "config.json.bak").exists()

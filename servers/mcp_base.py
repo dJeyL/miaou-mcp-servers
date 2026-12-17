@@ -13,6 +13,7 @@ import mimetypes
 import re
 import sys
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,27 @@ class ConfigIncomplete(ValueError):
     que le proxy appelle au démarrage avec les marqueurs `{"volatile": …}`
     encore en place, ou depuis `build(config)` avant tout appel sortant.
     """
+
+
+def _print_log(level: str, message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+_log_sink: Callable[[str, str], None] = _print_log
+
+
+def set_log_sink(sink: Callable[[str, str], None]) -> None:
+    """Remplace la sortie de `server_log` pour tout le processus. Le proxy y
+    pose la sienne, qui met ces lignes au format de son journal."""
+    global _log_sink
+    _log_sink = sink
+
+
+def server_log(message: str, level: str = "INFO") -> None:
+    """Ligne de journal d'un serveur, sur stderr (stdout est le canal MCP en
+    stdio). Nue en autonome ; `level` (INFO, WARNING, ERROR) ne s'affiche que
+    derrière le proxy."""
+    _log_sink(level, message)
 
 
 def utf8_console(streams: tuple | None = None, windows: bool | None = None) -> None:
@@ -137,11 +159,11 @@ def enable_system_trust_store() -> bool:
         truststore.inject_into_ssl()
         return True
     except Exception as e:  # ImportError, ou plateforme non supportée
-        print(
-            f"Avertissement : magasin de confiance système non activé ({e}). "
+        server_log(
+            f"Magasin de confiance système non activé ({e}). "
             "Les certificats signés par une AC interne peuvent échouer à la "
             "vérification ; installer `truststore` corrige ce cas.",
-            file=sys.stderr,
+            "WARNING",
         )
         return False
 
@@ -483,7 +505,7 @@ class Skills(Extension):
                 message = f"Skill « {source.name} » omise : {e}"
                 if message not in self._reported:
                     self._reported.add(message)
-                    print(message, file=sys.stderr)
+                    server_log(message, "WARNING")
         return entries
 
     def served_uris(self) -> set[str]:

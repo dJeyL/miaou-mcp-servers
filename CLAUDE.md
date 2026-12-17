@@ -21,7 +21,7 @@ miaou-mcp-servers/
 │   ├── __init__.py       # ré-exporte la surface publique historique
 │   ├── __main__.py       # `python -m mcp_proxy`
 │   ├── contract.py       # constantes/exceptions partagées (casse le cycle server↔auth_out)
-│   ├── logging.py        # `_log` format uvicorn
+│   ├── logging.py        # journal au format uvicorn : couleurs, NO_COLOR, horodatage (`log_timestamps`), formateurs d'uvicorn et de --debug-auth
 │   ├── upstream.py       # InProcess / Stdio / Http (ère négociée par `Client` ; skills : inprocess toujours, stdio/http relayées en ère moderne)
 │   ├── netproxy.py       # override --proxy / --noproxy
 │   ├── config.py         # load_config, build_upstreams
@@ -100,6 +100,7 @@ miaou-mcp-servers/
 │   ├── test_proxy_layers.py  # config en couches (vecteurs RFC 7386, allègement), state/
 │   ├── test_proxy_configwatch.py  # surveillance de la config (lot AV) : chaînes jetables, un `invalid` par sortie en 1 de main(), bind
 │   ├── test_proxy_lifecycle.py  # extension miaou/lifecycle (lot AV) : refus dans l'ordre, force, sortie 43, relance réelle sous supervise.sh
+│   ├── test_proxy_logging.py  # journal : couleurs, NO_COLOR, horodatage, lignes des serveurs
 │   ├── test_proxy_volatile.py  # secrets volatils (lot AU) : marqueurs, couches, refus au démarrage, attente
 │   ├── test_skills.py    # extension Skills de mcp_base (vecteurs d'empreinte de la spec)
 │   ├── test_proxy_skills.py  # skills servies par le proxy : URI, `_meta`, bloc, repli
@@ -188,6 +189,7 @@ uv run mcp_proxy --port 8765            # override port
 uv run mcp_proxy --config autre.json   # remplace la chaîne ; répétable, en couches
 uv run mcp_proxy --proxy 10.0.0.1:3128  # force le proxy réseau vu par les upstreams
 uv run mcp_proxy --noproxy              # force l'absence de proxy vu par les upstreams
+uv run mcp_proxy --log-timestamps       # journal horodaté (ou clé log_timestamps)
 kill -USR1 <pid>                        # redémarre le proxy sur place, code relu
 scripts/supervise.sh                    # uv run mcp_proxy, relancé après une mise à jour (self_update) ou un SIGUSR1
 ```
@@ -546,7 +548,9 @@ lots — piège déjà payé côté MIAOU.
   `loop.create_server` seulement si hôte/port effectifs changent —, `lifecycle.py` —
   `restartable()` source unique avec le SIGUSR1, refus dans l'ordre, `ExitRequest`
   au premier code, `ProcessIdentity` —, durée de la relance non bornée si uv
-  télécharge), l'override `--proxy`/`--noproxy` (`ALL_PROXY` compris) et ses trois
+  télécharge), le journal (`logging.py` : couleurs sur un terminal et sans `NO_COLOR`,
+  `log_timestamps` et `--log-timestamps`, `uvicorn_log_config`, `server_log` au lieu d'un
+  `print` dans un serveur), l'override `--proxy`/`--noproxy` (`ALL_PROXY` compris) et ses trois
   chemins d'application, le format de `config.jsonc` ; config en couches
   (`layers.py` : chaîne `config.defaults.jsonc` → `config.site.jsonc` → `config.jsonc`,
   JSONC à virgule finale admise (`blank_comments`, `blank_trailing_commas`), `.json` strict en repli couche par couche et

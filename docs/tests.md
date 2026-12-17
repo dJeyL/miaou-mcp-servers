@@ -76,10 +76,13 @@ après coup prouve qu'il n'entre ni dans l'empreinte ni dans la validation. La v
 partagée se tient par un inventaire : chaque refus de config de `main()` (lecture,
 port, `miaou_dist`, `self_update`, auth entrante, `build_upstreams`, autorisations
 sortantes) a son cas, qui doit rendre `invalid` ET faire sortir `entry.main()` en 1 avec
-`Erreur : <la même cause>` — un écart de message est un écart de chemin. Le `bind`
+`ERROR:    <la même cause>` — un écart de message est un écart de chemin. Le `bind`
 d'essai vise un port tenu par un socket en écoute du test ; « pas d'essai » se prouve en
 remplaçant `probe_bind` par un `pytest.fail`. `build_upstreams` se patche dans
 `mcp_proxy.configwatch`, qui l'appelle, et non plus dans `entry`.
+`tests/test_proxy_logging.py` juge les écrivains du journal (proxy, uvicorn,
+bibliothèques, `--debug-auth`) sur la même règle de couleur et d'horodatage, par leurs vrais formateurs,
+et remet à chaque test l'horodatage et le puits de `server_log`, globaux au processus.
 `tests/test_proxy_lifecycle.py` (extension `miaou/lifecycle`, lot AV) monte la `Lifecycle`
 sur une chaîne jetable, la sortie demandée notée dans une liste au lieu d'arrêter quoi
 que ce soit, et lui parle en JSON-RPC moderne sur le `Server` du proxy. Chaque refus de

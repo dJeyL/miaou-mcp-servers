@@ -181,9 +181,13 @@ Le proxy accepte en plus :
 --open                      Ouvre l'URL d'autorisation dans le navigateur (le lien
                              reste affiché, c'est lui la référence)
 --debug-auth                Trace le parcours OAuth sortant (valeurs sensibles masquées)
+--log-timestamps            Date et heure en tête de chaque ligne du journal (défaut : clé
+                             "log_timestamps" de la config ; --no-log-timestamps les retire)
 ```
 
 `uv run mcp_proxy --help` fait foi.
+
+Le journal est en couleurs sur un terminal seulement, sauf si la variable `NO_COLOR` est posée.
 
 ## Configuration du proxy (`config.jsonc`)
 
@@ -213,6 +217,7 @@ Le proxy accepte en plus :
 `miaou_dist` (clé racine, facultative) → le proxy sert MIAOU sous `/app/` (voir plus bas).
 `self_update` (clé racine, `false` par défaut) → le proxy propose à MIAOU de se mettre à jour (voir plus bas).
 `lifecycle` (clé racine, `true` par défaut) → le proxy dit à MIAOU si sa config a changé et accepte d'être redémarré par lui (voir plus bas) ; `false` pour un déploiement qui ne s'en sert pas (image Docker).
+`log_timestamps` (clé racine, `false` par défaut) → date et heure en tête de chaque ligne du journal.
 `"disabled": true` sur une entrée → upstream ignoré au démarrage.
 L'ancienne orthographe `_disabled` reste lue si `disabled` est absente ; elle n'est plus celle qu'on écrit — dans ce fichier, un souligné en tête signale ailleurs (`_comment`) une clé ignorée, ce que cet interrupteur n'est justement pas. Le proxy le signale au démarrage, une ligne par bloc concerné, pour que la migration se voie plutôt que de traîner indéfiniment ; une config déjà en `disabled` ne dit rien.
 `env` sur une entrée inprocess → variables d'environnement injectées avant l'import.
@@ -704,6 +709,7 @@ miaou-mcp-servers/
 │   ├── test_proxy_selfupdate.py     # mise à jour par lui-même (dépôts git jetables)
 │   ├── test_proxy_volatile.py       # secrets volatils (marqueurs, attente, extension)
 │   ├── test_proxy_configwatch.py    # config modifiée depuis le démarrage, validation partagée
+│   ├── test_proxy_logging.py        # couleurs, NO_COLOR et horodatage du journal
 │   ├── test_proxy_lifecycle.py      # extension miaou/lifecycle, relance réelle sous supervise.sh
 │   ├── test_secret_demo.py          # serveur de démonstration des secrets volatils
 │   ├── test_local_paths.py          # serveur local : garde de chemins

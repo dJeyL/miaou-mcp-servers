@@ -373,7 +373,7 @@ def test_main_passes_the_resolved_directory_and_warns(tmp_path, monkeypatch, cap
     out = capsys.readouterr()
     assert seen["miaou_dist"] == (tmp_path / "miaou" / "dist").resolve()
     assert "introuvable" in out.err
-    assert "http://127.0.0.1:8765/app/" in out.out
+    assert "http://127.0.0.1:8765/app/" in out.err
 
 
 def test_main_without_key_passes_nothing_and_says_nothing(tmp_path, monkeypatch, capsys):

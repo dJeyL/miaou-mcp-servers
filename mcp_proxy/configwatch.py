@@ -62,6 +62,8 @@ from .updater import resolve_self_update
 
 #: Clef de config de l'extension `miaou/lifecycle` (lot AV) : true par défaut.
 LIFECYCLE_KEY = "lifecycle"
+#: Clef de config de l'horodatage du journal : false par défaut.
+LOG_TIMESTAMPS_KEY = "log_timestamps"
 from .webapp import resolve_miaou_dist
 
 #: Validations gardées par empreinte (une par état de fichier lu) : borne, sans
@@ -92,6 +94,8 @@ class LaunchOptions:
     open_browser: bool = False
     proxy: str | None = None
     noproxy: bool = False
+    # --log-timestamps / --no-log-timestamps, ou None (la config décide).
+    log_timestamps: bool | None = None
 
     @classmethod
     def from_args(cls, args: Any) -> LaunchOptions:
@@ -105,6 +109,7 @@ class LaunchOptions:
             open_browser=args.open,
             proxy=args.proxy,
             noproxy=args.noproxy,
+            log_timestamps=args.log_timestamps,
         )
 
 
@@ -143,6 +148,22 @@ def resolve_lifecycle(cfg: dict[str, Any]) -> bool:
     return value
 
 
+def resolve_log_timestamps(cfg: dict[str, Any], cli: bool | None = None) -> bool:
+    """`--log-timestamps`/`--no-log-timestamps` s'il est donné (la clef n'est
+    alors pas lue), sinon la clef `log_timestamps` : booléen, absente (ou null)
+    = `false`."""
+    if cli is not None:
+        return cli
+    value = cfg.get(LOG_TIMESTAMPS_KEY)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"'{LOG_TIMESTAMPS_KEY}' doit être true ou false, reçu {type(value).__name__}."
+        )
+    return value
+
+
 def _resolve_port(cli: int | None, configured: Any) -> int:
     """Le port d'écoute : `--port` s'il est donné (0 compris, donc refusé), sinon
     la clé `port`, entier de 1 à 65535. Un `8765.9` ou un booléen n'est pas un
@@ -172,6 +193,9 @@ def prepare_config(loaded: LoadedConfig, options: LaunchOptions) -> Prepared:
     miaou_dist = resolve_miaou_dist(cfg, loaded.miaou_dist_base)
     self_update = resolve_self_update(cfg)
     lifecycle = resolve_lifecycle(cfg)
+    # Validation seule : `main()` l'applique dès la config lue, avant sa
+    # première ligne de journal.
+    resolve_log_timestamps(cfg, options.log_timestamps)
     llm = resolve_llm_config(cfg)
 
     proxy_overrides = compute_proxy_env_overrides(options.proxy, options.noproxy)

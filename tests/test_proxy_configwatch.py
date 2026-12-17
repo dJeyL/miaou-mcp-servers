@@ -274,6 +274,7 @@ INVALID_CONFIGS = {
     "miaou_dist-git": {"miaou_dist": "."},
     "self_update-type": {"self_update": "yes"},
     "lifecycle-type": {"lifecycle": "false"},
+    "log_timestamps-type": {"log_timestamps": "true"},
     "auth-not-object": {"auth": "x"},
     "auth-no-issuer": {"auth": {"resource_url": "http://x/mcp"}},
     "inprocess-no-module": {"mcpServers": {"x": {"type": "inprocess"}}},
@@ -367,7 +368,7 @@ def test_every_config_exit_of_main_is_invalid_with_the_same_cause(name, chain, m
     with pytest.raises(SystemExit) as exc:
         entry.main()
     assert exc.value.code == 1
-    assert f"Erreur : {result.detail}" in capsys.readouterr().err
+    assert f"ERROR:    {result.detail}" in capsys.readouterr().err
 
 
 def test_command_line_overrides_are_replayed(chain, monkeypatch):

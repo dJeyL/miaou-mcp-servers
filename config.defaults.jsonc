@@ -43,6 +43,12 @@
    */
   "lifecycle": true,
   /*
+   * FACULTATIF, false par défaut. true : date et heure locales en tête de chaque ligne du journal du
+   * proxy, accès HTTP compris. L'option --log-timestamps (ou --no-log-timestamps) l'emporte. Inutile
+   * là où le journal est déjà horodaté par qui le recueille (docker logs -t, journald).
+   */
+  "log_timestamps": false,
+  /*
    * FACULTATIF. Relais vers des API de LLM OpenAI-compatibles, pour MIAOU servi par ce proxy sous
    * /app/ (et lui seul : toute autre origine, ou un Host autre que 127.0.0.1/localhost au port du
    * proxy, est refusée en 403). Chaque backend de 'backends' se sert sous

@@ -18,11 +18,11 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from mcp_base import enable_system_trust_store, utf8_console
+from mcp_base import enable_system_trust_store, set_log_sink, utf8_console
 
 from .app import build_app
 from .auth_out import build_callback_url, enable_auth_debug
-from .configwatch import ConfigWatch, LaunchOptions, prepare_config
+from .configwatch import ConfigWatch, LaunchOptions, prepare_config, resolve_log_timestamps
 from .lifecycle import Lifecycle, ProcessIdentity
 from .layers import (
     DEFAULT_CHAIN,
@@ -36,7 +36,15 @@ from .layers import (
     resolve_chain,
 )
 from .llm_relay import PREFIX as LLM_PREFIX, LlmRelay
-from .logging import _log, _warn
+from .logging import (
+    _error,
+    _log,
+    _warn,
+    log_libraries,
+    log_server_line,
+    set_timestamps,
+    uvicorn_log_config,
+)
 from .netproxy import apply_proxy_env_overrides_to_process
 from .server import InFlight, ToolCatalogCache, build_proxy_server
 from .pairing import FILE_NAME as PAIRING_FILE
@@ -170,6 +178,7 @@ def serve_http(app: Any, host: str, port: int, exit_request: ExitRequest | None 
         uvicorn.Config(
             app, host=host, port=port, log_level="info",
             timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
+            log_config=uvicorn_log_config(),
         )
     )
     restart_requested = _on_restart_signal(server)
@@ -222,10 +231,9 @@ def run_with_dev_auth(
     try:
         import dev_auth_server
     except ImportError as e:  # pragma: no cover - dépend du déploiement
-        print(
-            f"Erreur : --with-dev-auth exige dev_auth_server.py à la racine "
-            f"du projet, à côté du paquet mcp_proxy/ ({e}).",
-            file=sys.stderr,
+        _error(
+            f"--with-dev-auth exige dev_auth_server.py à la racine "
+            f"du projet, à côté du paquet mcp_proxy/ ({e})."
         )
         sys.exit(1)
 
@@ -242,11 +250,13 @@ def run_with_dev_auth(
         uvicorn.Config(
             proxy_app, host=host, port=port, log_level="info",
             timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
+            log_config=uvicorn_log_config(),
         )
     )
     auth_server = uvicorn.Server(
         uvicorn.Config(
-            auth_app, host="127.0.0.1", port=dev_auth_port, log_level="warning"
+            auth_app, host="127.0.0.1", port=dev_auth_port, log_level="warning",
+            log_config=uvicorn_log_config(),
         )
     )
 
@@ -316,6 +326,8 @@ def _migrate_and_exit(layer_paths: list[Path], local_path: Path, diff_only: bool
 def main() -> None:
     # Avant tout affichage : `--help` cite déjà un `→`.
     utf8_console()
+    set_log_sink(log_server_line)
+    log_libraries()
     parser = argparse.ArgumentParser(description="Serveur MCP proxy MIAOU")
     parser.add_argument(
         "--config",
@@ -441,8 +453,20 @@ def main() -> None:
             "(jetons, codes, secrets) sont masquées."
         ),
     )
+    parser.add_argument(
+        "--log-timestamps",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Date et heure en tête de chaque ligne du journal (défaut : la clé "
+            "'log_timestamps' de la config, false si absente)."
+        ),
+    )
     args = parser.parse_args()
 
+    # Avant la config, dont la clé vaut sinon : une erreur d'ici là est datée.
+    if args.log_timestamps is not None:
+        set_timestamps(args.log_timestamps)
     if args.debug_auth:
         enable_auth_debug()
 
@@ -457,22 +481,21 @@ def main() -> None:
     enable_system_trust_store()
 
     if args.proxy and args.noproxy:
-        print("Erreur : --proxy et --noproxy sont mutuellement exclusifs.", file=sys.stderr)
+        _error("--proxy et --noproxy sont mutuellement exclusifs.")
         sys.exit(1)
 
     if args.diff and not args.migrate_config:
-        print("Erreur : --diff ne s'emploie qu'avec --migrate-config.", file=sys.stderr)
+        _error("--diff ne s'emploie qu'avec --migrate-config.")
         sys.exit(1)
 
     if args.auth and args.no_auth:
-        print("Erreur : --auth et --no-auth sont mutuellement exclusifs.", file=sys.stderr)
+        _error("--auth et --no-auth sont mutuellement exclusifs.")
         sys.exit(1)
 
     if args.with_dev_auth is not None and args.no_auth:
-        print(
-            "Erreur : --with-dev-auth et --no-auth sont contradictoires "
-            "(lancer un serveur d'autorisation puis n'exiger aucun jeton).",
-            file=sys.stderr,
+        _error(
+            "--with-dev-auth et --no-auth sont contradictoires "
+            "(lancer un serveur d'autorisation puis n'exiger aucun jeton)."
         )
         sys.exit(1)
 
@@ -496,15 +519,16 @@ def main() -> None:
         if args.print_config:
             print(json.dumps(mask_secrets(loaded.cfg), indent=2, ensure_ascii=False))
             return
+        set_timestamps(resolve_log_timestamps(loaded.cfg, options.log_timestamps))
     except ValueError as e:
-        print(f"Erreur : {e}", file=sys.stderr)
+        _error(str(e))
         sys.exit(1)
 
     _log(f"Config : {' + '.join(str(p) for p in layer_paths)}")
     for line in format_infos:
         _log(f"  {line}")
     for name, where in loaded.unset_vars:
-        _log(f"  attention : ${{{name}}} non définie (clé {where}) — remplacée par \"\".")
+        _warn(f"${{{name}}} non définie (clé {where}) — remplacée par \"\".")
     for where, key, layer in loaded.plain_over_volatile:
         _warn(
             f"{where} : {layer} y déclare le secret volatil « {key} », mais une couche "
@@ -526,7 +550,7 @@ def main() -> None:
     try:
         prepared = prepare_config(loaded, options)
     except ValueError as e:
-        print(f"Erreur : {e}", file=sys.stderr)
+        _error(str(e))
         sys.exit(1)
     host, port = prepared.host, prepared.port
     miaou_dist, auth = prepared.miaou_dist, prepared.auth
@@ -619,21 +643,21 @@ def main() -> None:
     if miaou_dist is not None:
         _log(f"MIAOU servi depuis {miaou_dist}")
         for warning in miaou_dist_warnings(miaou_dist):
-            _log(f"  attention : {warning}")
-        print(f"MIAOU      → http://{host}:{port}{APP_PREFIX}/")
+            _warn(f"miaou_dist : {warning}")
+        _log(f"MIAOU → http://{host}:{port}{APP_PREFIX}/")
     if llm_relay is not None:
         _log(f"Relais LLM ({len(llm_relay.backends)}) :")
         for slug, backend in llm_relay.backends.items():
             _log(f"  {slug:<12} {LLM_PREFIX}/{slug} → {backend.base_url}")
         if miaou_dist is None:
-            _log(
-                "  attention : le relais ne répond qu'à MIAOU servi par ce proxy sous "
+            _warn(
+                "Relais LLM : il ne répond qu'à MIAOU servi par ce proxy sous "
                 f"{APP_PREFIX}/, et 'miaou_dist' n'est pas renseignée : aucune page ne "
                 "peut donc l'employer."
             )
     for slug in prepared.llm.disabled:
         _log(f"Relais LLM : backend '{slug}' désactivé.")
-    print(f"miaou-proxy → http://{host}:{port}/mcp  (Ctrl-C pour arrêter)")
+    _log(f"miaou-proxy → http://{host}:{port}/mcp  (Ctrl-C pour arrêter)")
 
     if args.with_dev_auth is None:
         serve_http(app, host=host, port=port, exit_request=exit_request)
