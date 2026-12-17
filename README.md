@@ -358,8 +358,8 @@ scripts/supervise.sh                                # uv run mcp_proxy, relancé
 scripts/supervise.sh uv run mcp_proxy --port 8765   # ou la commande de son choix
 ```
 
-Un fichier suivi modifié localement bloque la mise à jour (les fichiers non suivis et
-`config.jsonc` ne gênent pas). Une mise à jour qui ne change que `miaou_dist` ne redémarre
+Un fichier suivi modifié localement bloque la mise à jour (les fichiers non suivis,
+`config.jsonc` et `uv.lock`, qu'uv réécrit derrière un index de paquets interne, ne gênent pas). Une mise à jour qui ne change que `miaou_dist` ne redémarre
 pas le proxy. Détail : `docs/proxy.md`.
 
 Sous `supervise.sh`, MIAOU sait aussi redémarrer le proxy sans mise à jour, et le

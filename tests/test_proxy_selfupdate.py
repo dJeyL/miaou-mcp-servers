@@ -123,6 +123,19 @@ def repos(tmp_path) -> Repos:
     return Repos(tmp_path)
 
 
+LOCAL_LOCK = b"internal index\n"
+
+
+def with_lock(r: Repos) -> Path:
+    """Un `uv.lock` publié, puis réécrit dans le clone comme le fait uv quand
+    l'index configuré n'est pas celui du lock."""
+    r.publish({"uv.lock": "public index\n"}, "lock")
+    git(r.clone, "pull", "-q", "--ff-only")
+    lock = r.clone / "uv.lock"
+    lock.write_bytes(LOCAL_LOCK)
+    return lock
+
+
 def fetch_head(r: Repos) -> Path:
     return r.clone / ".git" / "FETCH_HEAD"
 
@@ -285,6 +298,22 @@ def test_dirty_without_update_stays_up_to_date(repos):
     status = su.probe(repos.clone)
     assert status.state == su.UP_TO_DATE
     assert status.dirty == ["README.md"]
+
+
+def test_modified_lock_is_not_dirt(repos):
+    with_lock(repos)
+    assert su.probe(repos.clone).dirty == []
+    repos.publish({"README.md": "v2\n"}, "docs")
+    status = su.probe(repos.clone)
+    assert (status.state, status.dirty) == (su.BEHIND, [])
+
+
+def test_modified_lock_does_not_hide_another_file(repos):
+    with_lock(repos)
+    repos.publish({"README.md": "v2\n"}, "docs")
+    (repos.clone / "mcp_proxy" / "app.py").write_text("edited\n")
+    status = su.probe(repos.clone)
+    assert (status.state, status.dirty) == (su.DIRTY, ["mcp_proxy/app.py"])
 
 
 def test_untracked_files_are_not_dirt(repos):
@@ -538,6 +567,96 @@ def test_apply_refuses_a_dirty_tree(repos):
     assert result.outcome == su.REFUSED
     assert "mcp_proxy/app.py" in result.detail
     assert (repos.clone / "mcp_proxy" / "app.py").read_text() == "edited\n"
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_apply_keeps_a_modified_lock_the_target_leaves_alone(repos, staged):
+    lock = with_lock(repos)
+    if staged:
+        git(repos.clone, "add", "uv.lock")
+    shown = repos.publish({"README.md": "v2\n"}, "v2")
+    result = su.apply_update(shown, repos.clone)
+    assert result.outcome == su.APPLIED, result
+    assert repos.head() == shown
+    assert lock.read_bytes() == LOCAL_LOCK
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_apply_replaces_a_modified_lock_the_target_touches(repos, staged):
+    lock = with_lock(repos)
+    if staged:
+        git(repos.clone, "add", "uv.lock")
+    shown = repos.publish({"uv.lock": "public index, v2\n"}, "bump")
+    result = su.apply_update(shown, repos.clone)
+    assert result.outcome == su.APPLIED, result
+    assert lock.read_text() == "public index, v2\n"
+    assert git(repos.clone, "status", "--porcelain") == ""
+
+
+def test_apply_with_modified_lock_still_refuses_another_file(repos):
+    lock = with_lock(repos)
+    shown = repos.publish({"uv.lock": "public index, v2\n"}, "bump")
+    (repos.clone / "mcp_proxy" / "app.py").write_text("edited\n")
+    result = su.apply_update(shown, repos.clone)
+    assert result.outcome == su.REFUSED
+    assert "app.py" in result.detail and "uv.lock" not in result.detail
+    assert lock.read_bytes() == LOCAL_LOCK
+
+
+def test_blocked_update_leaves_the_modified_lock(repos):
+    lock = with_lock(repos)
+    shown = repos.publish({"uv.lock": "public index, v2\n"}, "bump")
+    result = su.apply_update(shown, repos.clone, before_merge=lambda kind: "busy")
+    assert result.outcome == su.BLOCKED
+    assert lock.read_bytes() == LOCAL_LOCK
+
+
+def test_refused_merge_gives_the_modified_lock_back(repos):
+    """Git refuse APRÈS la remise à zéro du lock : le lock local revient."""
+    lock = with_lock(repos)
+    shown = repos.publish({"uv.lock": "public index, v2\n", "new.txt": "x\n"}, "bump")
+    (repos.clone / "new.txt").write_text("mine\n")
+    result = su.apply_update(shown, repos.clone)
+    assert result.outcome == su.REFUSED, result
+    assert lock.read_bytes() == LOCAL_LOCK
+
+
+@pytest.mark.parametrize("touches_lock", [False, True])
+def test_rollback_gives_the_modified_lock_back(repos, tmp_path, monkeypatch, touches_lock):
+    """Le retour arrière passe par `reset --hard`, qui écrase `uv.lock`."""
+    lock = with_lock(repos)
+    before = repos.head()
+    files = {"README.md": "v2\n"} | ({"uv.lock": "public index, v2\n"} if touches_lock else {})
+    shown = repos.publish(files, "v2")
+    readme = repos.clone / "README.md"
+    fake_git(tmp_path, monkeypatch, f"""
+if " merge --ff-only " in line:
+    with open({str(readme)!r}, "w") as f:
+        f.write("half\\n")
+    sys.stderr.write("error: unable to write\\n")
+    sys.exit(1)""")
+    result = su.apply_update(shown, repos.clone)
+    assert result.outcome == su.ROLLED_BACK, result
+    assert repos.head() == before
+    assert readme.read_text() == "readme\n"
+    assert lock.read_bytes() == LOCAL_LOCK
+
+
+def test_checkout_interrupted_on_a_clean_lock_is_rolled_back(repos, tmp_path, monkeypatch):
+    """Un `uv.lock` propre au départ et sale après l'échec vient du checkout
+    interrompu : il se défait, il ne s'ignore pas."""
+    lock = with_lock(repos)
+    git(repos.clone, "checkout", "-q", "--", "uv.lock")
+    shown = repos.publish({"uv.lock": "public index, v2\n"}, "bump")
+    fake_git(tmp_path, monkeypatch, f"""
+if " merge --ff-only " in line:
+    with open({str(lock)!r}, "w") as f:
+        f.write("half\\n")
+    sys.stderr.write("error: unable to write\\n")
+    sys.exit(1)""")
+    result = su.apply_update(shown, repos.clone)
+    assert result.outcome == su.ROLLED_BACK, result
+    assert lock.read_text() == "public index\n"
 
 
 def test_apply_target_rewritten_away_is_stale(repos):

@@ -263,7 +263,7 @@ une sonde, sauf si la dernière date de moins de 30 s. Champs de `status` :
 | `head` | sha de HEAD |
 | `target` | sha annoncé par le remote : **la valeur à renvoyer à `apply`** |
 | `ahead`, `behind` | commits d'avance et de retard sur `target` |
-| `dirty` | fichiers suivis modifiés (20 au plus), `[]` sinon |
+| `dirty` | fichiers suivis modifiés (20 au plus), `[]` sinon ; jamais `uv.lock`, qu'uv réécrit lui-même et qui ne bloque rien |
 | `update` | `null`, ou `{ kind, paths, subjects, subjects_total }` quand une mise à jour existe |
 | `checked_at` | date ISO 8601 UTC de la sonde, `null` avant la première |
 | `supervised` | `MIAOU_PROXY_SUPERVISED=1` présente : sans elle, `apply` est refusé |

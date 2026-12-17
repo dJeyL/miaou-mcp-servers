@@ -533,7 +533,7 @@ lots — piège déjà payé côté MIAOU.
   exigeant `MIAOU_PROXY_RESTART_BY_EXIT` pour un `supervise.sh` d'avant resté en mémoire), la mise à jour à la demande
   (lot AT : clé `self_update` ET `MIAOU_PROXY_SUPERVISED=1`, `selfupdate.py` — aucun
   nom de remote ni de branche en dur, `ls-remote` puis fetch seulement si le sha est
-  inconnu, `merge --ff-only` vers le sha affiché, arbre sale refusé en amont et retour
+  inconnu, `merge --ff-only` vers le sha affiché, arbre sale refusé en amont (`uv.lock` excepté, remis à HEAD si la cible le touche) et retour
   arrière d'un checkout interrompu qui en dépend, git jamais interactif et tué par
   groupe de processus —, `updater.py` — sonde de 5 min, `checking`, refus dans
   l'ordre, `InFlight`, étape git qui attend la sonde en cours (`_probe_lock`), genre `miaou` sans redémarrage et état refait par une sonde commencée après le merge (`refresh(after=…)`) —, sortie en 42 par

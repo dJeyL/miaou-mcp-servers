@@ -231,6 +231,16 @@ cible AJOUTE et que git a déjà écrits — jamais `git clean`, qui emporterait
 non suivis de l'utilisateur. Assouplir le refus de l'arbre sale exige de revoir ce
 retour arrière. HEAD d'avant, cible et issue sont notés dans `state/self-update.json`.
 
+**`uv.lock` excepté** (`LOCK_FILE`). Avec un index de paquets autre que PyPI (miroir
+interne), uv réécrit le `registry` de chaque paquet du lock à chaque lancement : l'arbre
+serait modifié en permanence, et aucune mise à jour ne passerait. Sa modification ne
+bloque donc rien et ne figure pas dans `dirty`. Si la cible ne touche pas `uv.lock`, git
+avance en le laissant tel quel ; si elle le touche, il est d'abord remis à HEAD
+(`checkout HEAD -- uv.lock`), et uv refait la résolution à la relance, qui exige alors
+que l'index réponde. Ses octets, gardés avant d'écrire, sont remis après un refus de git
+ou un retour arrière. Un `uv lock --upgrade` fait à la main dans le clone est perdu dans
+le second cas ; une dépendance ajoutée à la main bloque toujours, par `pyproject.toml`.
+
 Chaque appel git passe `-c credential.interactive=never`, `GCM_INTERACTIVE=never`,
 `GIT_TERMINAL_PROMPT=0`, stdin fermé et `LC_ALL=C` (messages en anglais, pour reconnaître
 l'échec d'authentification sous plusieurs formes, et `dubious ownership`). Sans les deux

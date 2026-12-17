@@ -22,6 +22,14 @@ dont un fichier SUIVI est modifié : c'est ce qui rend sûr le retour arrière
 d'un checkout interrompu (`reset --hard`), et les deux décisions sont liées —
 assouplir l'une exige de revoir l'autre.
 
+Une exception, `uv.lock` : uv le réécrit à chaque lancement quand l'index de
+paquets configuré n'est pas celui du lock publié (miroir interne d'une
+entreprise), et l'arbre serait modifié en permanence. Il ne bloque donc rien.
+Le retour arrière reste sûr parce que ses octets sont gardés avant d'écrire et
+remis après un échec. Il n'est remis à sa version committée que si la cible le
+touche : sinon git avance en le laissant tel quel, et la relance n'a rien à
+résoudre de nouveau.
+
 Git ne doit jamais attendre quelqu'un : `credential.interactive=never`,
 `GCM_INTERACTIVE=never` (sans eux, Git Credential Manager ouvre une FENÊTRE
 sous Windows, que `GIT_TERMINAL_PROMPT=0` n'empêche pas), stdin fermé, et un
@@ -57,6 +65,10 @@ NETWORK_TIMEOUT_S = 30
 MERGE_TIMEOUT_S = 120
 #: Après le kill du groupe, ce qu'on attend encore la fermeture des tubes.
 _REAP_TIMEOUT_S = 3
+
+#: Réécrit par uv lui-même : sa modification ne bloque pas une mise à jour.
+#: `pyproject.toml`, lui, la bloque : une dépendance ajoutée à la main est vue.
+LOCK_FILE = "uv.lock"
 
 SUBJECTS_CAP = 20
 DIRTY_CAP = 20
@@ -452,6 +464,30 @@ def _dirty_files(root: Path) -> list[str]:
     return files
 
 
+def _blocking(dirty: list[str]) -> list[str]:
+    """Les fichiers modifiés qui empêchent une mise à jour : tous sauf
+    `uv.lock`."""
+    return [p for p in dirty if p != LOCK_FILE]
+
+
+def _read_lock(root: Path) -> bytes | None:
+    try:
+        return (root / LOCK_FILE).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _restore_lock(root: Path, saved: bytes | None) -> None:
+    """Remet le `uv.lock` local après un échec. Best-effort : à défaut reste la
+    version committée, qu'uv réécrira au prochain lancement."""
+    if saved is None:
+        return
+    try:
+        (root / LOCK_FILE).write_bytes(saved)
+    except OSError:
+        pass
+
+
 def relative_dist(root: Path, miaou_dist: Path | None) -> str | None:
     """`miaou_dist` relatif à la racine du clone, en `/`, ou None s'il est
     absent ou hors du clone (un `../miaou/dist` que le pull ne touche
@@ -521,7 +557,7 @@ def probe(root: Path = PROJECT_ROOT, miaou_dist: Path | None = None) -> Status:
             branch=t.branch, remote=t.remote, remote_ref=t.remote_ref,
             head=t.head, target=sha,
         )
-        dirty = _dirty_files(root)[:DIRTY_CAP]
+        dirty = _blocking(_dirty_files(root))[:DIRTY_CAP]
         if sha == t.head:
             return Status(UP_TO_DATE, dirty=dirty, **base)
         failure = _ensure_commit(root, t, sha)
@@ -615,7 +651,7 @@ def apply_update(
 ) -> ApplyResult:
     """Avance la branche courante EXACTEMENT à `target`, en fast-forward.
 
-    Revérifie tout avant d'écrire : arbre propre, branche toujours suivie,
+    Revérifie tout avant d'écrire : arbre propre (`uv.lock` excepté), branche toujours suivie,
     `target` connu (fetch sinon) et toujours contenu dans la branche distante
     telle que le remote l'annonce MAINTENANT. Un `target` qui n'est plus
     atteignable (branche réécrite, autre clic entre-temps) donne `stale`, sans
@@ -632,7 +668,8 @@ def apply_update(
         return ApplyResult(REFUSED, detail=f"{t.state} : {t.detail}", remedy=t.remedy)
     before = t.head
     try:
-        dirty = _dirty_files(root)
+        modified = _dirty_files(root)
+        dirty = _blocking(modified)
         if dirty:
             return ApplyResult(
                 REFUSED, before=before, target=target,
@@ -663,9 +700,12 @@ def apply_update(
                 ),
             )
         kind = describe_update(root, before, target, relative_dist(root, miaou_dist)).kind
+        lock_modified = LOCK_FILE in modified
+        saved_lock = _read_lock(root) if lock_modified else None
+        reset_lock = lock_modified and LOCK_FILE in _changed_paths(root, before, target)
     except GitTimeout as e:
         return ApplyResult(REFUSED, before=before, target=target, detail=str(e))
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         return ApplyResult(REFUSED, before=before, target=target, detail=str(e))
     if before_merge is not None:
         reason = before_merge(kind)
@@ -674,8 +714,12 @@ def apply_update(
 
     _record(state_file, before=before, target=target, outcome="pending")
     try:
-        merge = run_git(root, "merge", "--ff-only", "-q", target, timeout=MERGE_TIMEOUT_S)
-        merge_cause = merge.cause if not merge.ok else None
+        step = GitRun(0, "", "")
+        if reset_lock:
+            step = run_git(root, "checkout", "-q", "HEAD", "--", LOCK_FILE)
+        if step.ok:
+            step = run_git(root, "merge", "--ff-only", "-q", target, timeout=MERGE_TIMEOUT_S)
+        merge_cause = step.cause if not step.ok else None
     except GitTimeout as e:
         merge_cause = str(e)
     if merge_cause is None:
@@ -687,10 +731,16 @@ def apply_update(
     try:
         head = run_git(root, "rev-parse", "HEAD")
         now = head.stdout.strip() if head.ok else None
-        touched = now != before or bool(_dirty_files(root))
+        # `uv.lock` ne s'ignore ici que si on l'a laissé modifié : remis à HEAD
+        # ou propre au départ, c'est le checkout interrompu qui l'a écrit.
+        left = _dirty_files(root)
+        touched = now != before or bool(
+            _blocking(left) if lock_modified and not reset_lock else left
+        )
     except (GitTimeout, RuntimeError):
         touched = True
     if not touched:
+        _restore_lock(root, saved_lock)
         _record(state_file, before=before, target=target, outcome=REFUSED, detail=merge_cause)
         return ApplyResult(REFUSED, before=before, target=target, detail=merge_cause)
     try:
@@ -698,6 +748,7 @@ def apply_update(
     except (GitTimeout, RuntimeError) as e:
         failed = str(e)
     if failed is None:
+        _restore_lock(root, saved_lock)
         _record(state_file, before=before, target=target, outcome=ROLLED_BACK, detail=merge_cause)
         return ApplyResult(ROLLED_BACK, before=before, target=target, detail=merge_cause)
     detail = f"{merge_cause} ; retour arrière en échec : {failed}"
