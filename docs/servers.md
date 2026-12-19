@@ -1112,11 +1112,24 @@ serveur. Le résultat donne la nouvelle empreinte, pour enchaîner.
 
 - `write(path, content, expected_sha256=None)` : fichier entier en UTF-8, dossiers
   parents créés ; `expected_sha256` requis si le fichier existe, refusé s'il n'existe pas.
-- `edit(path, old, new, expected_sha256)` : `old` exact et unique (zéro ou plusieurs
-  occurrences : refus qui le dit ; `12\t` de `read` recopié : refus qui le dit).
-  Conserve BOM, encodage (UTF-8, ou latin-1 si le fichier l'est, caractère hors latin-1
-  refusé) et CRLF d'un fichier qui n'a que des CRLF (`old`/`new` comparés en LF) ;
-  binaire refusé.
+- `edit(path, edits, expected_sha256)` : `edits` = liste de `{old, new}` (1 à
+  `EDITS_MAX` = 50), la seule forme, même pour un passage. Une empreinte, un plan, une
+  carte, une approbation ; tout ou rien. Chaque `old` est jugé contre le texte LU, jamais
+  après les entrées précédentes (c'est ce qui garde l'ancre : le modèle a lu ce qu'il
+  remplace) : exact et unique (zéro ou plusieurs occurrences : refus qui nomme
+  `edits[i]` ; `12\t` de `read` recopié : refus qui le dit), sans chevaucher un autre
+  (refus, « les réunir »), contigus admis ; ordre de la liste indifférent. Conserve BOM,
+  encodage (UTF-8, ou latin-1 si le fichier l'est, caractère hors latin-1 refusé) et
+  CRLF d'un fichier qui n'a que des CRLF (`old`/`new` comparés en LF) ; binaire refusé.
+  Schéma sans `$defs` (`_inline_defs` : `items` écrit en clair). Mesure du 2026-12-19
+  (banc `measure-local-writes.mjs`, scénarios E1-E3, cinq modèles dont Mistral Medium
+  3.5 en direct) : avec un `old`/`new` par appel, quatre réglages = quatre appels et
+  quatre approbations, et Mistral lançait ses `edit` en parallèle sur la même empreinte
+  (6 refus sur 10 appels) ; une forme mixte (`old`/`new` facultatifs OU `edits`) a fait
+  appeler deepseek, gpt-oss, qwen et glm avec `path` et `expected_sha256` seuls, en
+  boucle (arguments bruts du flux lus : omis par le modèle), défaut absent de la forme
+  à liste obligatoire (38 conversations). Gros bloc (~5 Ko de `old`) recopié sans
+  faute par tous : pas de plage de lignes ; sections identiques : pas de `line_start`.
 - `move(source, target)` : un fichier ; cible existante refusée (même fichier à la casse
   près accepté) ; parents créés ; `EXDEV` : copie puis suppression.
 - `delete(path)` : un fichier ; dossier refusé.

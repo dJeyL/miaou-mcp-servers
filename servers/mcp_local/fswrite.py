@@ -42,6 +42,8 @@ DIFFLIB_MAX_LINES = 5_000
 # Diff cité dans le message d'approbation (client générique). [choix]
 MESSAGE_DIFF_CAP = 4_000
 WRITE_MAX_BYTES = READ_MAX_FILE_BYTES
+# Remplacements d'un même `edit` (liste `edits`), au plus. [choix]
+EDITS_MAX = 50
 # Relecture A4 : un NUL ferait passer le fichier pour binaire, et le diff de
 # la question pour « fichier binaire : a → b octets » — script exécutable que
 # l'humain n'aurait pas vu.
@@ -396,16 +398,34 @@ def plan_write(guard: PathGuard, raw: str, content: str, expected_sha256: str | 
     )
 
 
-def plan_edit(guard: PathGuard, raw: str, old: str, new: str, expected_sha256: str | None,
+def _edit_entries(edits: list) -> list[tuple[str, str, str]]:
+    """(préfixe des refus, old, new) de chaque remplacement de `edits`, la
+    seule forme de l'outil : même un passage unique est une liste d'une entrée
+    (un `old`/`new` facultatif à côté laissait des modèles appeler sans rien,
+    mesuré le 2026-12-19). Les refus nomment l'entrée."""
+    if not isinstance(edits, list) or not edits:
+        raise FsError("edits vide : au moins un remplacement {old, new}")
+    if len(edits) > EDITS_MAX:
+        raise FsError(f"edits : {len(edits)} remplacements, {EDITS_MAX} au plus par appel")
+    out = []
+    for i, e in enumerate(edits):
+        o, n = (e.get("old"), e.get("new")) if isinstance(e, dict) else (getattr(e, "old", None), getattr(e, "new", None))
+        out.append((f"edits[{i}] : ", o, n))
+    for label, o, n in out:
+        if not isinstance(o, str) or not isinstance(n, str):
+            raise FsError(f"{label}old et new : texte attendu")
+        if o == "":
+            raise FsError(f"{label}old vide : write pour créer ou remplacer un fichier entier")
+        if o == n:
+            raise FsError(f"{label}old et new identiques : aucun changement")
+        if "\x00" in n:
+            raise FsError(label + NUL_REFUSED)
+    return out
+
+
+def plan_edit(guard: PathGuard, raw: str, edits: list, expected_sha256: str | None,
               git: str | None = None) -> Plan:
-    if not isinstance(old, str) or not isinstance(new, str):
-        raise FsError("old et new : texte attendu")
-    if old == "":
-        raise FsError("old vide : write pour créer ou remplacer un fichier entier")
-    if old == new:
-        raise FsError("old et new identiques : aucun changement")
-    if "\x00" in new:
-        raise FsError(NUL_REFUSED)
+    entries = _edit_entries(edits)
     root, path = guard.resolve(raw)
     _no_bare_repo(root, path, raw)
     before, st = _existing(path, raw)
@@ -427,17 +447,33 @@ def plan_edit(guard: PathGuard, raw: str, old: str, new: str, expected_sha256: s
     crlf_only = "\r\n" in text and text.count("\n") == text.count("\r\n")
     if crlf_only:
         text = text.replace("\r\n", "\n")
-        old = old.replace("\r\n", "\n")
-        new = new.replace("\r\n", "\n")
-    count = text.count(old)
-    if count == 0:
-        hint = ""
-        if "\t" in old and old.split("\t", 1)[0].strip().isdigit():
-            hint = " (sans les numéros de ligne que read ajoute)"
-        raise FsError(f"old introuvable dans {raw}{hint} : recopier le texte exact du fichier")
-    if count > 1:
-        raise FsError(f"old apparaît {count} fois dans {raw} : l'élargir pour qu'il soit unique")
-    result = text.replace(old, new, 1)
+        entries = [(label, o.replace("\r\n", "\n"), n.replace("\r\n", "\n")) for label, o, n in entries]
+    # Chaque old est jugé contre le texte LU, jamais contre le résultat d'une
+    # entrée précédente : c'est ce qui garde l'ancre (le modèle a lu ce qu'il
+    # remplace). D'où le refus des chevauchements, qui n'ont pas d'ordre.
+    spans: list[tuple[int, int, str, str]] = []
+    for label, o, n in entries:
+        count = text.count(o)
+        if count == 0:
+            hint = ""
+            if "\t" in o and o.split("\t", 1)[0].strip().isdigit():
+                hint = " (sans les numéros de ligne que read ajoute)"
+            raise FsError(f"{label}old introuvable dans {raw}{hint} : recopier le texte exact du fichier"
+                          + (" tel que lu, pas après les remplacements précédents" if len(entries) > 1 else ""))
+        if count > 1:
+            raise FsError(f"{label}old apparaît {count} fois dans {raw} : l'élargir pour qu'il soit unique")
+        start = text.index(o)
+        spans.append((start, start + len(o), n, label))
+    spans.sort()
+    for (s1, e1, _, l1), (s2, _e2, _, l2) in zip(spans, spans[1:]):
+        if s2 < e1:
+            raise FsError(f"{l1.rstrip(' :')} et {l2.rstrip(' :')} se chevauchent dans {raw} : "
+                          "les réunir en une seule entrée")
+    parts, at = [], 0
+    for s, e, n, _ in spans:
+        parts += [text[at:s], n]
+        at = e
+    result = "".join(parts) + text[at:]
     if crlf_only:
         result = result.replace("\n", "\r\n")
     data = _encode(result, encoding, raw)
@@ -445,7 +481,8 @@ def plan_edit(guard: PathGuard, raw: str, old: str, new: str, expected_sha256: s
         data = b"\xef\xbb\xbf" + data
     desc = _describe(data)
     details = [
-        "Opération : edit (remplacement exact d'un passage)",
+        "Opération : edit (remplacement exact d'un passage)" if len(entries) == 1
+        else f"Opération : edit (remplacement exact de {len(entries)} passages)",
         f"Fichier : {show(path)}",
         f"Avant : {_describe(before)}",
         f"Après : {desc}",

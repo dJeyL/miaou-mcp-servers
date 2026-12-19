@@ -203,9 +203,11 @@ c'est normal — ne pas le signaler en anomalie. Sans superviseur, elle se redé
 place (`serve_http`, `docs/proxy.md`) en gardant son PID, mais `execv` ne repasse pas par
 `uv run` : un changement de dépendance, ou du gestionnaire lui-même, exige alors un
 relancement manuel AVANT le commit — une instance au code sans gestionnaire meurt au
-SIGUSR1, et le hook dit quand même « redémarré ». Le motif du hook
-vise toutes les instances du poste : un proxy de test lancé à côté se redémarre aussi,
-et un `pkill` de test au même motif touche l'instance de l'utilisateur.
+SIGUSR1, et le hook dit quand même « redémarré ». Le hook ne vise que le processus qui
+ÉCOUTE sur le port de l'instance (8765, ou `git config miaou.proxyPort`), et seulement si
+c'est l'interpréteur du proxy (depuis le 2026-12-19) : un proxy de test sur un autre port
+n'est plus redémarré par un commit. Mais un `pkill` de test au motif de l'interpréteur
+touche toujours l'instance de l'utilisateur.
 
 ### Avec pip
 
@@ -470,7 +472,7 @@ lots — piège déjà payé côté MIAOU.
   du nonce, `Plan.card()`/`GitPlan.card`, déterministe, usage unique par
   nonce retrouvé sous l'empreinte `asked` (`Nonces`, privés `_render_request` et
   `_request_digest` du SDK sous test), `write`/`edit`/`move`/`delete` avec
-  `expected_sha256` lu avant d'écrire, écriture atomique, fichier neuf au mode d'un `open` (`NEW_FILE_MODE`), CRLF/BOM/latin-1 gardés,
+  `expected_sha256` lu avant d'écrire, `edit` à liste `edits` seule (une approbation, tout ou rien, chaque `old` jugé contre le texte lu, chevauchement refusé, `EDITS_MAX`, `_inline_defs`) et la mesure qui a écarté la forme mixte, écriture atomique, fichier neuf au mode d'un `open` (`NEW_FILE_MODE`), CRLF/BOM/latin-1 gardés,
   diff (`git diff --no-index` borné, `_git_hunks` ; `difflib` sans git sous `DIFFLIB_MAX_LINES`) et jeton d'instantané dans le `_meta` du résultat, instantané par index
   temporaire `refs/miaou/checkpoints/<conversation>/<n>` dédoublonné, casse ignorée (`rel_within`), copie hors
   dépôt ou d'un ignoré sous `state/local/`, restauration qui se défait, ménage

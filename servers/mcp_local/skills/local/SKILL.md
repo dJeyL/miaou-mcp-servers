@@ -38,9 +38,11 @@ serveur), et nulle part ailleurs.
   `expected_sha256`, l'empreinte de l'en-tête de `read`. Le résultat d'une
   écriture donne la nouvelle empreinte : la reprendre pour l'écriture suivante
   du même fichier, sans relire.
-- Préférer `edit` (un passage) à `write` (le fichier entier) pour modifier un
-  fichier existant. `old` est recopié du fichier tel quel, sans les numéros de
-  ligne de `read`, et assez long pour n'y apparaître qu'une fois.
+- Préférer `edit` (des passages) à `write` (le fichier entier) pour modifier un
+  fichier existant. Chaque `old` est recopié du fichier tel quel, sans les
+  numéros de ligne de `read`, et assez long pour n'y apparaître qu'une fois.
+- `edit` prend la liste `edits` (`{old, new}`), même pour un seul passage : tous
+  les passages d'un même fichier dans un seul appel.
 - « a changé depuis la lecture » : relire le fichier, puis refaire le geste
   sur son contenu actuel.
 - Selon le réglage de la conversation, une écriture peut attendre que

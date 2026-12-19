@@ -53,7 +53,7 @@ from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, El
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_base import MiaouMCPBase, server_log
 
@@ -275,6 +275,40 @@ _WRITE_NOTE = (
     "l'utilisateur. Rend l'empreinte sha256 du fichier écrit, à reprendre comme "
     "expected_sha256 d'une écriture suivante."
 )
+
+
+# Un remplacement de la liste `edits` de l'outil edit. Sans docstring : Pydantic
+# la publierait en description du schéma, bruit renvoyé au modèle à chaque requête.
+class EditEntry(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+    old: str = Field(description="Passage exact du fichier tel que lu, sans les numéros de ligne de read ; doit y apparaître une seule fois.")
+    new: str = Field(description="Texte qui le remplace.")
+
+
+def _inline_defs(schema: dict) -> None:
+    """Remplace les `$ref` vers `#/$defs/…` par leur sous-schéma et retire
+    `$defs` : un schéma d'outil à références est mal suivi par une partie des
+    modèles, et MIAOU le rend tel quel. Défs non récursives seulement."""
+    defs = schema.pop("$defs", None) or {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                target = json.loads(json.dumps(defs[ref.rsplit("/", 1)[1]]))
+                rest = {k: v for k, v in node.items() if k != "$ref"}
+                node.clear()
+                node.update(walk(target))
+                node.update(rest)
+                return node
+            for k, v in node.items():
+                node[k] = walk(v)
+        elif isinstance(node, list):
+            return [walk(x) for x in node]
+        return node
+
+    walk(schema)
 
 
 _LOOPBACK_PEERS = ("127.0.0.1", "::1")
@@ -703,10 +737,10 @@ class LocalServer(MiaouMCPBase):
             return await server._gate(ctx, "write", FS, plan, ApproveOnce)
 
         async def gate_edit(
-            path: str, old: str, new: str, expected_sha256: str, ctx: Context
+            path: str, edits: list[EditEntry], expected_sha256: str, ctx: Context
         ) -> Gate | Elicit[ApproveOnce]:
             server._preflight(ctx)
-            plan = await server._plan(plan_edit, path, old, new, expected_sha256)
+            plan = await server._plan(_edit, path, edits, expected_sha256)
             return await server._gate(ctx, "edit", FS, plan, ApproveOnce)
 
         async def gate_move(source: str, target: str, ctx: Context) -> Gate | Elicit[ApproveOnce]:
@@ -718,6 +752,9 @@ class LocalServer(MiaouMCPBase):
             server._preflight(ctx)
             plan = await server._plan(plan_delete, path)
             return await server._gate(ctx, "delete", FS, plan, ApproveOnce)
+
+        def _edit(guard, path, edits, expected_sha256, git=None):
+            return plan_edit(guard, path, [e.model_dump() for e in edits], expected_sha256, git=git)
 
         _Sha = Annotated[
             str | None,
@@ -745,19 +782,21 @@ class LocalServer(MiaouMCPBase):
         @self.mcp.tool()
         async def edit(
             path: str,
-            old: Annotated[str, Field(description="Passage exact du fichier, sans les numéros de ligne de read ; doit y apparaître une seule fois.")],
-            new: Annotated[str, Field(description="Texte qui le remplace.")],
+            edits: Annotated[list[EditEntry], Field(description="Remplacements {old, new} dans ce fichier ; un seul pour un passage.")],
             expected_sha256: Annotated[str, Field(description="Empreinte sha256 que donne l'en-tête de read.")],
             *,
             approval: Annotated[ElicitationResult[ApproveOnce], Resolve(gate_edit)],
             ctx: Context,
         ) -> types.CallToolResult:
-            """Remplace dans un fichier texte le passage old par new. Refusé si
-            le fichier a changé depuis la lecture, ou si old n'y apparaît pas
-            exactement une fois. Encodage, BOM et fins de ligne CRLF du fichier
-            sont conservés."""
+            """Remplace dans un fichier texte un ou plusieurs passages, listés
+            dans edits : tous les passages d'un même fichier en un seul appel,
+            appliqué en entier ou pas du tout. Chaque old est cherché dans le
+            fichier tel que lu (pas après les remplacements précédents), doit y
+            apparaître exactement une fois et ne pas chevaucher un autre.
+            Refusé si le fichier a changé depuis la lecture. Encodage, BOM et
+            fins de ligne CRLF du fichier sont conservés."""
             check_approval(approval)
-            plan = await server._plan(plan_edit, path, old, new, expected_sha256)
+            plan = await server._plan(_edit, path, edits, expected_sha256)
             server._check_approved(ctx, approval, plan)
             return await server._apply(plan, call_meta(ctx))
 
@@ -789,6 +828,7 @@ class LocalServer(MiaouMCPBase):
             server._check_approved(ctx, approval, plan)
             return await server._apply(plan, call_meta(ctx))
 
+        _inline_defs(self.mcp._tool_manager._tools["edit"].parameters)
         for name in ("write", "edit"):
             _append(self.mcp, name, _WRITE_NOTE)
         for name in ("move", "delete"):
