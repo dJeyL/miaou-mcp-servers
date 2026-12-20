@@ -163,6 +163,14 @@ des outils rappelés du cache se compare sur le JSON émis, pour un outil dont l
 propriétés ne sont pas dans l'ordre alphabétique (sur `mcp_bench`, un cache trié passait).
 `tests/test_secret_demo.py` couvre le serveur de démonstration.
 
+Vecteurs d'édition communs avec MIAOU : `tests/vectors/edit-vectors.json` est la COPIE
+à l'identique de la table de MIAOU (`tests/vectors/edit-vectors.json`, lot AZ-1 de MIAOU,
+qui réimplémente le contrat d'`edit` en JS). `tests/test_local_edit_vectors.py` la joue
+contre `fswrite.plan_edit` (fichier écrit sous `tmp_path`, texte attendu ou fragment de
+refus commun aux deux implémentations) et compare l'empreinte du fichier à une constante,
+la même que côté MIAOU : une copie modifiée d'un seul côté rougit. Modifier la table = la
+recopier dans l'autre dépôt ET changer les deux constantes.
+
 Serveur `local` (lot AY-1) : `tests/test_local_paths.py` teste la garde — formes Windows
 par la fonction pure `normalize_input` (exécutée sous tout OS), liens sortants et
 entrants, `..`, casse, interdits jugés après résolution, et une PROPRIÉTÉ sur plus de

@@ -89,6 +89,7 @@ miaou-mcp-servers/
 │   ├── test_local_fs.py  # outils fs de `local` (list, glob, grep, read)
 │   ├── test_local_git.py  # outils git de `local`, rien de la config du dépôt exécuté, index intact
 │   ├── test_local_write.py  # écritures fs de `local` (AY-2) : modes, approbation à usage unique sur vrai uvicorn, instantanés
+│   ├── test_local_edit_vectors.py  # vecteurs d'édition communs avec MIAOU (`tests/vectors/edit-vectors.json`, copie, empreinte comparée) joués contre `plan_edit`
 │   ├── test_local_gitwrite.py  # écritures git de `local` (AY-2) : accords, push toujours approuvé, hooks et R1, miaou/local/restore, garde B3 ; commit à hooks confiné (E12)
 │   ├── test_local_shell.py  # outil bash de `local` (AY-3) : grille, accord exact, filtre seccomp interprété, chaque fermeture du bac à sable (macOS ou Linux), vrai proxy
 │   ├── test_local_windows.py  # bash de `local` sous Windows (AY-4) : grille, inventaire des étiquettes (purs), chaque fermeture du filet Low IL + Job (Windows)
@@ -779,6 +780,7 @@ lots — piège déjà payé côté MIAOU.
   `test_proxy_lifecycle.py` (refus de `restart` dans l'ordre, chacun avec les suivants
   réunis ; sortie en 43 sur vrai uvicorn ; vrai `main()` sous `supervise.sh`, revenu
   avec un autre `instance`, groupe de processus tué à la fin),
+  les vecteurs d'édition communs avec MIAOU (copie, empreinte comparée),
   les suites du serveur `local` (garde testée en propriété sur des chemins générés, garde « commande simple » d'E13
   rejouée contre un vrai bash à programmes témoins,
   formes Windows par fonction pure, scripts témoins de la config git du dépôt et leur
