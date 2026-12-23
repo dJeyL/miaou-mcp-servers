@@ -29,6 +29,11 @@ pas. Les dictionnaires globaux (listes blanches de `config.defaults.jsonc`)
 s'appliquent sous ceux du backend, qui l'emportent clef par clef. `false`
 existe pour cela : `null` n'agit que d'une couche de config à l'autre, sur le
 même chemin, et ne retire donc pas une clef globale au niveau d'un backend.
+En réponse seulement, un nom peut finir par `*` : `"*": true` recopie tout,
+`"x-ratelimit-*": true` une famille. Un nom exact l'emporte sur un motif, et
+le motif le plus long sur les autres. Un motif ne vaut que true ou false, et
+ne recopie jamais `_NOT_BY_PATTERN`. En requête, `*` est refusé : il ferait
+repartir ce que le relais existe pour filtrer.
 Les noms sont insensibles à la casse ; deux casses d'un même nom dans un
 dictionnaire (deux couches qui l'écrivent différemment) font refuser le
 démarrage, sinon l'une gagnerait en silence.
@@ -112,6 +117,11 @@ _FORBIDDEN_RESPONSE = _HOP_BY_HOP | {
     "content-length", "content-encoding", "proxy-authenticate",
 }
 _FORBIDDEN_RESPONSE_PREFIX = "access-control-"
+#: Jamais recopiés par un motif, seulement nommés. La réponse sort sous
+#: l'origine de MIAOU : `Clear-Site-Data` effacerait ses données, `Set-Cookie`
+#: y poserait des cookies. `Date` et `Server` : uvicorn pose déjà les siens,
+#: une seconde valeur rendrait la date illisible.
+_NOT_BY_PATTERN = frozenset({"set-cookie", "clear-site-data", "date", "server"})
 
 _BACKEND_KEYS = frozenset({
     "base_url", "disabled", "_disabled", REQUEST_HEADERS, RESPONSE_HEADERS, "timeout",
@@ -144,6 +154,19 @@ def _header_map(where: str, value: Any, *, response: bool) -> dict[str, HeaderRu
         if not _TOKEN_RE.fullmatch(name):
             raise ValueError(f"{where} : {name!r} n'est pas un nom d'en-tête valide.")
         low = name.lower()
+        if "*" in name:
+            if not response:
+                raise ValueError(
+                    f"{where}.{name} : `*` n'est admis qu'en réponse ({RESPONSE_HEADERS}) ; "
+                    f"en requête, nommer chaque en-tête à transmettre."
+                )
+            if name.index("*") != len(name) - 1:
+                raise ValueError(
+                    f"{where}.{name} : `*` ne s'emploie qu'une fois, à la fin "
+                    f"(`*` ou `x-ratelimit-*`)."
+                )
+            if not isinstance(rule, bool):
+                raise ValueError(f"{where}.{name} : un motif `*` ne vaut que true ou false.")
         if low in spelled:
             raise ValueError(
                 f"{where} : {spelled[low]!r} et {name!r} désignent le même en-tête "
@@ -284,7 +307,8 @@ def resolve_llm_config(cfg: dict[str, Any]) -> LlmConfig:
 def apply_rules(rules: dict[str, HeaderRule], received: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """Les en-têtes à émettre : ceux que `rules` cite, et eux seuls. `received`
     est une liste de paires (un nom peut s'y répéter, `Set-Cookie`) ; un
-    `true` les recopie toutes, dans l'ordre reçu."""
+    `true` les recopie toutes, dans l'ordre reçu. Les motifs `*` viennent
+    après, pour les noms qu'aucune règle exacte ne cite."""
     by_name: dict[str, list[str]] = {}
     for name, value in received:
         by_name.setdefault(name.lower(), []).append(value)
@@ -294,6 +318,18 @@ def apply_rules(rules: dict[str, HeaderRule], received: list[tuple[str, str]]) -
             out.extend((name, v) for v in by_name.get(name, ()))
         elif isinstance(rule, str):
             out.append((name, rule))
+    patterns = sorted((n[:-1] for n in rules if n.endswith("*")), key=len, reverse=True)
+    for name, values in by_name.items() if patterns else ():
+        if (
+            name in rules
+            or name in _NOT_BY_PATTERN
+            or name in _FORBIDDEN_RESPONSE
+            or name.startswith(_FORBIDDEN_RESPONSE_PREFIX)
+        ):
+            continue
+        prefix = next((p for p in patterns if name.startswith(p)), None)
+        if prefix is not None and rules[prefix + "*"] is True:
+            out.extend((name, v) for v in values)
     return out
 
 

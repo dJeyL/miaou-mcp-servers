@@ -641,7 +641,7 @@ lots — piège déjà payé côté MIAOU.
   `icons[].src`, et `miaou_dist/` versionné vide pour le `COPY` du `Dockerfile`.
   Relais LLM (`llm_relay.py`, clé `llm`) : `/llm/<slug>/<reste>` → `<base_url>/<reste>`,
   `request_headers`/`response_headers` en dictionnaire (`true` recopie, chaîne fixe,
-  `false` retire, non cité = tombe ; global sous le backend, fusion par le code et non
+  `false` retire, non cité = tombe ; motif `*` final en réponse seulement, `_NOT_BY_PATTERN` ; global sous le backend, fusion par le code et non
   par Merge Patch, deux casses d'un nom refusées), en-têtes gérés par httpx2 refusés
   (`Accept-Encoding`, hop-by-hop, `Content-Encoding`, `Access-Control-*`), `User-Agent`
   de httpx2 retiré, garde `loopback_same_origin(fetch_metadata=True)`, aiguillage

@@ -1474,6 +1474,16 @@ et deux casses d'un même nom dans un dictionnaire font refuser le démarrage
 (`User-Agent` dans une couche, `user-agent` dans la suivante : le Merge Patch garde
 les deux, et l'une gagnerait en silence).
 
+**Motifs `*`, en réponse seulement.** `"*": true` recopie tout, `"x-ratelimit-*": true` une
+famille ; le `*` est unique et final, la valeur `true` ou `false`. Un nom exact l'emporte sur
+un motif, le motif le plus long sur les autres (`"*": true` et `"x-kong-*": false`). La
+fusion restant clef par clef, un motif `false` au niveau d'un backend ne retire pas un nom
+exact des listes globales. Un motif ne recopie jamais ce qui ne se configure pas
+(ci-dessous), ni `Set-Cookie`, `Clear-Site-Data`, `Date` et `Server`, à nommer : les deux
+premiers agiraient sur l'origine de MIAOU (cookies posés, données effacées), les deux autres
+doubleraient ceux qu'uvicorn pose lui-même. En requête, `*` est refusé au démarrage : il
+ferait repartir `Origin`, `Referer`, `User-Agent` et les cookies du navigateur.
+
 **Ce qui ne se configure pas** (refusé au démarrage) : `Host`, `Content-Length`,
 `Accept-Encoding`, `Proxy-Authorization` et les hop-by-hop en requête ;
 `Content-Length`, `Content-Encoding`, `Proxy-Authenticate`, `Access-Control-*` et les
@@ -1547,7 +1557,7 @@ surchargée par `--log-llm-headers`/`--no-log-llm-headers`. Pour chaque réponse
 que soit son statut : une ligne `POST /chat/completions → 429, en-têtes reçus :`, puis un
 en-tête par ligne, dans la casse et l'ordre d'origine, AVANT la liste blanche. C'est ce qui
 permet de découvrir un en-tête de quota non standard ; pour que MIAOU le lise, il faut
-ensuite l'ajouter à `response_headers`. La query n'est pas affichée (elle peut porter une
+ensuite l'ajouter à `response_headers`, par son nom ou par un motif `*`. La query n'est pas affichée (elle peut porter une
 clef) et la valeur de `Set-Cookie` est masquée ; le reste sort tel quel. Un backend
 injoignable ou en délai dépassé n'a pas d'en-têtes : sa ligne d'erreur habituelle suffit.
 

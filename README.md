@@ -348,7 +348,9 @@ est prêt, désactivé. `"disabled": true` neutralise un backend sans le retirer
 
 Pour voir ce qu'un backend envoie réellement (en-têtes de quota propres à lui, par
 exemple), `--log-llm-headers` ou `"log_llm_headers": true` affiche dans le journal tous
-les en-têtes de ses réponses, y compris ceux qui ne passent pas.
+les en-têtes de ses réponses, y compris ceux qui ne passent pas. Pour les transmettre à
+MIAOU, `response_headers` accepte un `*` final : `"*": true` pour tous, `"x-ratelimit-*": true`
+pour une famille.
 
 Le relais ne répond qu'à MIAOU **servi par ce proxy** sous `/app/` (clé
 `miaou_dist`), par `127.0.0.1` ou `localhost` : avec une clef d'API dans la config,

@@ -176,6 +176,49 @@ def test_apply_rules_emits_only_what_the_rules_name():
     ]
 
 
+def _response_rules(backend, **glob):
+    cfg = _cfg({"a": {"base_url": "http://x", "response_headers": backend}}, response_headers=glob)
+    return resolve_llm_config(cfg).backends["a"].response_headers
+
+
+_RECEIVED = [
+    ("Content-Type", "application/json"), ("Content-Encoding", "gzip"), ("Connection", "close"),
+    ("Access-Control-Allow-Origin", "*"), ("Set-Cookie", "a=1"), ("Clear-Site-Data", '"*"'),
+    ("Date", "d"), ("Server", "s"), ("X-Kong-Id", "k"), ("X-Kong-Latency", "3"),
+    ("X-Ratelimit-Left", "7"), ("X-Multi", "1"), ("X-Multi", "2"),
+]
+
+
+@pytest.mark.parametrize("backend, glob, expected", [
+    # Tout, sauf ce qu'un motif ne recopie jamais.
+    ({"*": True}, {}, ["content-type", "x-kong-id", "x-kong-latency", "x-ratelimit-left", "x-multi", "x-multi"]),
+    ({"X-RateLimit-*": True}, {}, ["x-ratelimit-left"]),
+    # Nom exact, puis motif le plus long.
+    ({"*": True, "X-Multi": False, "x-kong-*": False, "x-kong-id": True}, {},
+     ["x-kong-id", "content-type", "x-ratelimit-left"]),
+    # Sans doublon avec la liste globale, et Set-Cookie passe s'il est nommé.
+    ({"x-*": True, "Set-Cookie": True}, {"X-Kong-Id": True},
+     ["x-kong-id", "set-cookie", "x-kong-latency", "x-ratelimit-left", "x-multi", "x-multi"]),
+    ({"*": False}, {"Content-Type": True}, ["content-type"]),
+    ({"content-*": True}, {}, ["content-type"]),
+])
+def test_response_patterns(backend, glob, expected):
+    assert [n for n, _ in apply_rules(_response_rules(backend, **glob), _RECEIVED)] == expected
+
+
+@pytest.mark.parametrize("where, name, rule, needle", [
+    ("request_headers", "*", True, "qu'en réponse"),
+    ("request_headers", "x-*", False, "qu'en réponse"),
+    ("response_headers", "*-tokens", True, "à la fin"),
+    ("response_headers", "x-**", True, "à la fin"),
+    ("response_headers", "x-*", "fixe", "true ou false"),
+    ("response_headers", "access-control-*", True, "géré par le relais"),
+])
+def test_invalid_patterns_are_refused(where, name, rule, needle):
+    with pytest.raises(ValueError, match=needle):
+        resolve_llm_config(_cfg({"a": {"base_url": "http://x", where: {name: rule}}}))
+
+
 @pytest.mark.parametrize("raw, expected", [
     (b"/llm/openai/chat/completions", ("openai", "/chat/completions")),
     (b"/llm/openai/models/a%2Fb", ("openai", "/models/a%2Fb")),

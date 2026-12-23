@@ -65,7 +65,9 @@
    * client pour la requête, de l'amont pour la réponse), une chaîne pose une valeur fixe (${VAR}
    * compris), false retire l'en-tête. Les listes ci-dessous s'appliquent à tous les backends, sous
    * leurs propres request_headers/response_headers qui l'emportent clef par clef (false y retire
-   * une clef globale). Un en-tête non cité tombe : Origin, Referer, User-Agent du navigateur ne
+   * une clef globale). Dans 'response_headers' seulement, un nom peut finir par * : "*": true transmet
+   * tout, "x-ratelimit-*": true une famille ; un nom exact l'emporte, et Set-Cookie, Clear-Site-Data,
+   * Date et Server ne passent que nommés. Un en-tête non cité tombe : Origin, Referer, User-Agent du navigateur ne
    * partent pas, et aucun User-Agent n'est envoyé sans déclaration. Host, Content-Length,
    * Accept-Encoding et les en-têtes hop-by-hop (et, en réponse, Content-Encoding et
    * Access-Control-*) sont gérés par le relais et refusés ici. Aucune limite d'attente de la
