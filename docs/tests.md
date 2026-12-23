@@ -113,7 +113,7 @@ d'en-têtes, découpe et garde du chemin), puis l'app de `build_app` sur
 `httpx2.ASGITransport`, vers un amont Starlette ENREGISTREUR injecté par le
 `transport` de `LlmRelay` (en-têtes reçus comparés à la liste exacte, `Set-Cookie`
 répété, garde d'origine, 502/504 par `MockTransport`, auth entrante dont le
-vérificateur n'est appelé que pour `/mcp`). Enfin **deux vrais uvicorn**, proxy et
+vérificateur n'est appelé que pour `/mcp`, journal des en-têtes de réponse). Enfin **deux vrais uvicorn**, proxy et
 amont SSE. `ASGITransport` lit toute la réponse avant de la rendre : il ne prouve ni
 le streaming ni l'arrêt sur départ du client. L'amont attend le feu vert du test
 avant son second événement, donc un relais qui tamponne ne rend jamais le premier ;

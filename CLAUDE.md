@@ -191,6 +191,7 @@ uv run mcp_proxy --config autre.json   # remplace la chaîne ; répétable, en c
 uv run mcp_proxy --proxy 10.0.0.1:3128  # force le proxy réseau vu par les upstreams
 uv run mcp_proxy --noproxy              # force l'absence de proxy vu par les upstreams
 uv run mcp_proxy --log-timestamps       # journal horodaté (ou clé log_timestamps)
+uv run mcp_proxy --log-llm-headers      # en-têtes de réponse des backends LLM au journal (ou clé log_llm_headers)
 kill -USR1 <pid>                        # redémarre le proxy sur place, code relu
 scripts/supervise.sh                    # uv run mcp_proxy, relancé après une mise à jour (self_update) ou un SIGUSR1
 ```
@@ -647,7 +648,8 @@ lots — piège déjà payé côté MIAOU.
   AVANT l'app par le wrapper final (hors auth entrante et CORS), `raw_path` et refus de
   `.`/`..`, ASGI brut avec veille de `http.disconnect` qui ferme l'amont, aucune
   limite de lecture par défaut (la modale d'attente de MIAOU décide ; `timeout`
-  facultatif), 502/504 au format OpenAI, coupure sur panne en cours de flux,
+  facultatif), `log_llm_headers`/`--log-llm-headers` (en-têtes amont au journal, avant la
+  liste blanche, `Set-Cookie` masqué), 502/504 au format OpenAI, coupure sur panne en cours de flux,
   `disabled`, slugs de `backends` jugés comme `mcpServers` par `--print-config`,
   `prepare_config` qui valide, exemple `openrouter` désactivé dans la base.
   Extension `miaou/local` (`local_ext.py`, lot AY) : installée au lifespan après le

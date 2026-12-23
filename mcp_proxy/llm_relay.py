@@ -64,6 +64,11 @@ au format d'erreur OpenAI (`{"error": {"message", "type", "code"}}`). Une
 panne APRÈS le début de la réponse ne peut plus changer le statut : la
 connexion est coupée (exception relevée), pour qu'une réponse tronquée ne
 passe pas pour complète.
+
+**Journal des en-têtes** (`--log-llm-headers`, clef racine `log_llm_headers`) :
+statut et en-têtes de chaque réponse amont, tels que reçus, AVANT la liste
+blanche. C'est là qu'on découvre ce qu'un backend envoie et que la config ne
+relaie pas encore. Seule la valeur de `Set-Cookie` est masquée.
 """
 
 from __future__ import annotations
@@ -292,6 +297,18 @@ def apply_rules(rules: dict[str, HeaderRule], received: list[tuple[str, str]]) -
     return out
 
 
+def header_lines(received: list[tuple[bytes, bytes]]) -> list[str]:
+    """Les en-têtes d'une réponse amont pour le journal : casse, ordre et
+    répétitions d'origine. Un cookie est un secret de session : son nom suffit."""
+    lines = []
+    for raw_name, raw_value in received:
+        name, value = raw_name.decode("latin-1"), raw_value.decode("latin-1")
+        if name.lower() == "set-cookie":
+            value = value.partition("=")[0].strip() + "=<masqué>"
+        lines.append(f"{name}: {value}")
+    return lines
+
+
 def split_path(raw_path: bytes) -> tuple[str, str] | None:
     """(`slug`, suite encodée telle que reçue, `/` initial compris) d'un
     chemin `/llm/<slug>/<suite>`, ou None. La suite garde son encodage
@@ -341,11 +358,16 @@ async def _send_error(send: Any, status: int, message: str, code: str, kind: str
 
 class LlmRelay:
     """L'app ASGI du relais. `port` : port d'écoute, pour la garde `Host`.
-    `transport` : transport httpx2 injectable (tests)."""
+    `transport` : transport httpx2 injectable (tests). `log_headers` : cf.
+    « Journal des en-têtes »."""
 
-    def __init__(self, backends: dict[str, Backend], port: int | None, transport: Any = None) -> None:
+    def __init__(
+        self, backends: dict[str, Backend], port: int | None, transport: Any = None,
+        log_headers: bool = False,
+    ) -> None:
         self.backends = backends
         self.port = port
+        self.log_headers = log_headers
         self._transport = transport
         self._client: Any = None
 
@@ -448,6 +470,16 @@ class LlmRelay:
                 UPSTREAM_UNREACHABLE, "api_error",
             )
             return
+
+        if self.log_headers:
+            # Sans la query, qui peut porter une clef. Aucun `await` entre les
+            # lignes : deux réponses simultanées ne s'entremêlent pas.
+            _log(
+                f"Relais LLM '{backend.slug}' : {scope['method']} {suffix} → "
+                f"{response.status_code}, en-têtes reçus :"
+            )
+            for line in header_lines(response.headers.raw):
+                _log(f"  {line}")
 
         out = apply_rules(backend.response_headers, list(response.headers.multi_items()))
         try:

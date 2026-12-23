@@ -497,7 +497,7 @@ chaîne par défaut relative au dossier courant) et relue dans un thread ; rien 
 par empreinte est bornée (`VALIDATION_CACHE_MAX`, la plus ancienne sort d'abord).
 
 **Validation partagée.** `prepare_config(loaded, options)` est la suite de `main()` après
-la lecture des couches : hôte et port, `miaou_dist`, `self_update`, `lifecycle`, `log_timestamps`, `--with-dev-auth`,
+la lecture des couches : hôte et port, `miaou_dist`, `self_update`, `lifecycle`, `log_timestamps`, `log_llm_headers`, `--with-dev-auth`,
 auth entrante, `build_upstreams`, `build_upstream_authorizers`. `main()` l'appelle ; la
 validation la rejoue, avec les mêmes `LaunchOptions` (surcharges de la ligne de commande),
 et substitue les `${VAR}` contre l'environnement du démarrage, recopié en tête de
@@ -1540,6 +1540,16 @@ corps compris. Une panne APRÈS le début de la réponse ne peut plus changer le
 une ligne au journal, puis l'exception remonte et uvicorn coupe la connexion. Une
 réponse tronquée ne doit pas passer pour complète, ce que ferait une fin de flux
 propre.
+
+**Journal des en-têtes de réponse.** Clef racine `log_llm_headers`
+(`configwatch.resolve_log_llm_headers`, booléen strict, absente ou `null` = `false`),
+surchargée par `--log-llm-headers`/`--no-log-llm-headers`. Pour chaque réponse amont, quel
+que soit son statut : une ligne `POST /chat/completions → 429, en-têtes reçus :`, puis un
+en-tête par ligne, dans la casse et l'ordre d'origine, AVANT la liste blanche. C'est ce qui
+permet de découvrir un en-tête de quota non standard ; pour que MIAOU le lise, il faut
+ensuite l'ajouter à `response_headers`. La query n'est pas affichée (elle peut porter une
+clef) et la valeur de `Set-Cookie` est masquée ; le reste sort tel quel. Un backend
+injoignable ou en délai dépassé n'a pas d'en-têtes : sa ligne d'erreur habituelle suffit.
 
 **Réseau.** Client httpx2 partagé, créé au premier appel et refermé à la fin du
 lifespan. `trust_env` est au défaut : `--proxy`/`--noproxy` s'appliquent au relais

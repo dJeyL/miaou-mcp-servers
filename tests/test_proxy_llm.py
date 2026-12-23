@@ -330,6 +330,56 @@ async def test_upstream_error_status_and_body_pass_through(upstream):
     assert r.json() == {"error": {"message": "slow down"}}
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_log_headers_shows_what_the_upstream_sent(upstream, capsys, enabled):
+    _, transport = upstream
+    relay = _relay({"a": {"base_url": "http://amont.test/v1"}}, transport, **_DEFAULTS)
+    relay.log_headers = enabled
+    async with _client(_proxy(relay)) as c:
+        ok = await c.get("/llm/a/models?key=sk-query", headers=SAME)
+        await c.post("/llm/a/limited", headers=SAME)
+    # Non relayé, et pourtant au journal : c'est l'objet de l'option.
+    assert "x-internal" not in ok.headers
+    err = capsys.readouterr().err
+    if not enabled:
+        assert "en-têtes" not in err and "x-internal" not in err.lower()
+        return
+    lines = [line.removeprefix("INFO:     ").lower() for line in err.splitlines()]
+    first = lines.index("relais llm 'a' : get /models → 200, en-têtes reçus :")
+    second = lines.index("relais llm 'a' : post /limited → 429, en-têtes reçus :")
+    assert "  x-internal: secret-ish" in lines[first:second]
+    assert [x for x in lines[first:second] if "cookie" in x] == [
+        "  set-cookie: a=<masqué>", "  set-cookie: b=<masqué>",
+    ]
+    assert "  retry-after: 7" in lines[second:]
+    assert "sk-query" not in err
+
+
+@pytest.mark.parametrize("cfg, argv, expected", [
+    ({}, [], False),
+    ({"log_llm_headers": None}, [], False),
+    ({"log_llm_headers": True}, [], True),
+    ({}, ["--log-llm-headers"], True),
+    ({"log_llm_headers": True}, ["--no-log-llm-headers"], False),
+])
+def test_main_passes_the_header_log_flag_to_the_relay(tmp_path, monkeypatch, capsys, cfg, argv, expected):
+    from mcp_proxy import entry
+
+    built = []
+    real = entry.build_app
+    monkeypatch.setattr(entry, "build_app", lambda *a, **kw: built.append(kw["llm_relay"]) or real(*a, **kw))
+    monkeypatch.setattr(entry, "enable_system_trust_store", lambda: None)
+    monkeypatch.setattr(entry, "serve_http", lambda *a, **kw: None)
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({
+        "port": PORT, "mcpServers": {}, **_cfg({"a": {"base_url": "http://amont.test/v1"}}), **cfg,
+    }), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["mcp_proxy", "--config", str(path), *argv])
+    entry.main()
+    assert built[0].log_headers is expected
+    assert ("en-têtes de réponse des backends affichés" in capsys.readouterr().err) is expected
+
+
 @pytest.mark.parametrize("host, headers", [
     (f"127.0.0.1:{PORT}", {"origin": "https://evil.example"}),
     (f"127.0.0.1:{PORT}", {"origin": "null"}),

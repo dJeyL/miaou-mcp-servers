@@ -49,6 +49,14 @@
    */
   "log_timestamps": false,
   /*
+   * FACULTATIF, false par défaut. true : le journal montre le statut et tous les en-têtes de chaque
+   * réponse d'un backend du relais LLM (clef 'llm' ci-dessous), tels que reçus, y compris ceux que
+   * 'response_headers' ne transmet pas à MIAOU. Sert à découvrir les en-têtes de quota propres à un
+   * backend. La valeur de Set-Cookie est masquée. L'option --log-llm-headers (ou
+   * --no-log-llm-headers) l'emporte.
+   */
+  "log_llm_headers": false,
+  /*
    * FACULTATIF. Relais vers des API de LLM OpenAI-compatibles, pour MIAOU servi par ce proxy sous
    * /app/ (et lui seul : toute autre origine, ou un Host autre que 127.0.0.1/localhost au port du
    * proxy, est refusée en 403). Chaque backend de 'backends' se sert sous

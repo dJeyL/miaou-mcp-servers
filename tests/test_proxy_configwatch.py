@@ -275,6 +275,7 @@ INVALID_CONFIGS = {
     "self_update-type": {"self_update": "yes"},
     "lifecycle-type": {"lifecycle": "false"},
     "log_timestamps-type": {"log_timestamps": "true"},
+    "log_llm_headers-type": {"log_llm_headers": "true"},
     "auth-not-object": {"auth": "x"},
     "auth-no-issuer": {"auth": {"resource_url": "http://x/mcp"}},
     "inprocess-no-module": {"mcpServers": {"x": {"type": "inprocess"}}},

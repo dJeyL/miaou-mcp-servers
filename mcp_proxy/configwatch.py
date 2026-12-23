@@ -64,6 +64,9 @@ from .updater import resolve_self_update
 LIFECYCLE_KEY = "lifecycle"
 #: Clef de config de l'horodatage du journal : false par défaut.
 LOG_TIMESTAMPS_KEY = "log_timestamps"
+#: Clef de config des en-têtes de réponse des backends LLM au journal : false
+#: par défaut.
+LOG_LLM_HEADERS_KEY = "log_llm_headers"
 from .webapp import resolve_miaou_dist
 
 #: Validations gardées par empreinte (une par état de fichier lu) : borne, sans
@@ -96,6 +99,8 @@ class LaunchOptions:
     noproxy: bool = False
     # --log-timestamps / --no-log-timestamps, ou None (la config décide).
     log_timestamps: bool | None = None
+    # --log-llm-headers / --no-log-llm-headers, ou None (la config décide).
+    log_llm_headers: bool | None = None
 
     @classmethod
     def from_args(cls, args: Any) -> LaunchOptions:
@@ -110,6 +115,7 @@ class LaunchOptions:
             proxy=args.proxy,
             noproxy=args.noproxy,
             log_timestamps=args.log_timestamps,
+            log_llm_headers=args.log_llm_headers,
         )
 
 
@@ -131,6 +137,7 @@ class Prepared:
     dev_auth_url: str | None
     proxy_overrides: dict[str, str | None] | None
     llm: LlmConfig = field(default_factory=LlmConfig)
+    log_llm_headers: bool = False
 
 
 def resolve_lifecycle(cfg: dict[str, Any]) -> bool:
@@ -148,20 +155,29 @@ def resolve_lifecycle(cfg: dict[str, Any]) -> bool:
     return value
 
 
-def resolve_log_timestamps(cfg: dict[str, Any], cli: bool | None = None) -> bool:
-    """`--log-timestamps`/`--no-log-timestamps` s'il est donné (la clef n'est
-    alors pas lue), sinon la clef `log_timestamps` : booléen, absente (ou null)
-    = `false`."""
+def _resolve_log_flag(cfg: dict[str, Any], key: str, cli: bool | None) -> bool:
+    """L'option de la ligne de commande si elle est donnée (la clef n'est alors
+    pas lue), sinon la clef `key` : booléen, absente (ou null) = `false`."""
     if cli is not None:
         return cli
-    value = cfg.get(LOG_TIMESTAMPS_KEY)
+    value = cfg.get(key)
     if value is None:
         return False
     if not isinstance(value, bool):
         raise ValueError(
-            f"'{LOG_TIMESTAMPS_KEY}' doit être true ou false, reçu {type(value).__name__}."
+            f"'{key}' doit être true ou false, reçu {type(value).__name__}."
         )
     return value
+
+
+def resolve_log_timestamps(cfg: dict[str, Any], cli: bool | None = None) -> bool:
+    """`--log-timestamps`/`--no-log-timestamps`, sinon la clef `log_timestamps`."""
+    return _resolve_log_flag(cfg, LOG_TIMESTAMPS_KEY, cli)
+
+
+def resolve_log_llm_headers(cfg: dict[str, Any], cli: bool | None = None) -> bool:
+    """`--log-llm-headers`/`--no-log-llm-headers`, sinon la clef `log_llm_headers`."""
+    return _resolve_log_flag(cfg, LOG_LLM_HEADERS_KEY, cli)
 
 
 def _resolve_port(cli: int | None, configured: Any) -> int:
@@ -197,6 +213,7 @@ def prepare_config(loaded: LoadedConfig, options: LaunchOptions) -> Prepared:
     # première ligne de journal.
     resolve_log_timestamps(cfg, options.log_timestamps)
     llm = resolve_llm_config(cfg)
+    log_llm_headers = resolve_log_llm_headers(cfg, options.log_llm_headers)
 
     proxy_overrides = compute_proxy_env_overrides(options.proxy, options.noproxy)
     cli_auth = options.cli_auth
@@ -228,6 +245,7 @@ def prepare_config(loaded: LoadedConfig, options: LaunchOptions) -> Prepared:
         self_update=self_update, lifecycle=lifecycle, auth=auth, upstreams=upstreams,
         authorizers=authorizers, tokens_path=tokens_path,
         dev_auth_url=dev_auth_url, proxy_overrides=proxy_overrides, llm=llm,
+        log_llm_headers=log_llm_headers,
     )
 
 

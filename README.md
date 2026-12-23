@@ -183,6 +183,9 @@ Le proxy accepte en plus :
 --debug-auth                Trace le parcours OAuth sortant (valeurs sensibles masquées)
 --log-timestamps            Date et heure en tête de chaque ligne du journal (défaut : clé
                              "log_timestamps" de la config ; --no-log-timestamps les retire)
+--log-llm-headers           Statut et en-têtes de chaque réponse des backends du relais LLM
+                             dans le journal (défaut : clé "log_llm_headers" de la config ;
+                             --no-log-llm-headers les retire)
 ```
 
 `uv run mcp_proxy --help` fait foi.
@@ -218,6 +221,7 @@ Le journal est en couleurs sur un terminal seulement, sauf si la variable `NO_CO
 `self_update` (clé racine, `false` par défaut) → le proxy propose à MIAOU de se mettre à jour (voir plus bas).
 `lifecycle` (clé racine, `true` par défaut) → le proxy dit à MIAOU si sa config a changé et accepte d'être redémarré par lui (voir plus bas) ; `false` pour un déploiement qui ne s'en sert pas (image Docker).
 `log_timestamps` (clé racine, `false` par défaut) → date et heure en tête de chaque ligne du journal.
+`log_llm_headers` (clé racine, `false` par défaut) → statut et en-têtes de chaque réponse des backends du relais LLM dans le journal.
 `"disabled": true` sur une entrée → upstream ignoré au démarrage.
 L'ancienne orthographe `_disabled` reste lue si `disabled` est absente ; elle n'est plus celle qu'on écrit — dans ce fichier, un souligné en tête signale ailleurs (`_comment`) une clé ignorée, ce que cet interrupteur n'est justement pas. Le proxy le signale au démarrage, une ligne par bloc concerné, pour que la migration se voie plutôt que de traîner indéfiniment ; une config déjà en `disabled` ne dit rien.
 `env` sur une entrée inprocess → variables d'environnement injectées avant l'import.
@@ -341,6 +345,10 @@ la valeur reçue (la clef saisie dans MIAOU, pour `Authorization`), une chaîne 
 une valeur fixe, `false` retire. Les listes de base (`Content-Type`, `Accept`, en-têtes
 de quota en réponse) sont dans `config.defaults.jsonc`, et un exemple `openrouter` y
 est prêt, désactivé. `"disabled": true` neutralise un backend sans le retirer.
+
+Pour voir ce qu'un backend envoie réellement (en-têtes de quota propres à lui, par
+exemple), `--log-llm-headers` ou `"log_llm_headers": true` affiche dans le journal tous
+les en-têtes de ses réponses, y compris ceux qui ne passent pas.
 
 Le relais ne répond qu'à MIAOU **servi par ce proxy** sous `/app/` (clé
 `miaou_dist`), par `127.0.0.1` ou `localhost` : avec une clef d'API dans la config,

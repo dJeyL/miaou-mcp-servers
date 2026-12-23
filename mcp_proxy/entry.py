@@ -462,6 +462,17 @@ def main() -> None:
             "'log_timestamps' de la config, false si absente)."
         ),
     )
+    parser.add_argument(
+        "--log-llm-headers",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Affiche dans le journal le statut et tous les en-têtes de chaque réponse "
+            "d'un backend du relais LLM, tels que reçus, y compris ceux qui ne sont "
+            "pas transmis à MIAOU ; valeur de Set-Cookie masquée (défaut : la clé "
+            "'log_llm_headers' de la config, false si absente)."
+        ),
+    )
     args = parser.parse_args()
 
     # Avant la config, dont la clé vaut sinon : une erreur d'ici là est datée.
@@ -616,7 +627,10 @@ def main() -> None:
             exit_code=RESTART_EXIT_CODE,
             applying=updater.applying if updater is not None else None,
         )
-    llm_relay = LlmRelay(prepared.llm.backends, port) if prepared.llm.backends else None
+    llm_relay = (
+        LlmRelay(prepared.llm.backends, port, log_headers=prepared.log_llm_headers)
+        if prepared.llm.backends else None
+    )
     app = build_app(
         mcp_server, upstreams, auth=auth, authorizers=authorizers, miaou_dist=miaou_dist,
         updater=updater, catalog=catalog, secrets=secrets, lifecycle=lifecycle,
@@ -649,6 +663,8 @@ def main() -> None:
         _log(f"Relais LLM ({len(llm_relay.backends)}) :")
         for slug, backend in llm_relay.backends.items():
             _log(f"  {slug:<12} {LLM_PREFIX}/{slug} → {backend.base_url}")
+        if llm_relay.log_headers:
+            _log("  en-têtes de réponse des backends affichés dans ce journal")
         if miaou_dist is None:
             _warn(
                 "Relais LLM : il ne répond qu'à MIAOU servi par ce proxy sous "
