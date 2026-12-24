@@ -573,7 +573,7 @@ lots — piège déjà payé côté MIAOU.
   upstream en attente sous la clé `skills` de `tools-cache.json`, entrées d'origine,
   `_listed_names`/`_remembers_skills`, `cache_forbidden` étendu aux entrées) et `state/` (`state.py`, `state/<nom>/` pour une
   autre config, anciens fichiers déplacés sans réécriture), le pattern
-  `build(config)` pour plusieurs instances d'un même module, la borne `call_timeout`
+  `build(config)` pour plusieurs instances d'un même module, la clé `timeout` d'un stdio (démarrage et négociation, défaut 20 s), la borne `call_timeout`
   d'un appel d'outil stdio/http (défaut 300 s, `isError` clair, `InFlight` libéré) et le
   nom d'upstream validé, le relais MRTR d'un outil inprocess qui élicite (lot AY-2 :
   `Context` de la requête transmis à `InProcessUpstream.call_tool`, `requestState` scellé

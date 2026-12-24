@@ -634,8 +634,9 @@ Le lifespan (`app.py`, `_start_upstreams`) démarre les upstreams **distants d'a
 ensemble** : tout ce qui n'est pas `InProcessUpstream` (stdio, http) part dans une tâche
 fille d'un task group éphémère, puis les inprocess se démarrent dans la tâche du
 lifespan pendant que les distants avancent. Avant, les `start()` s'enchaînaient et les
-bornes s'additionnaient (15 s par stdio muet, 30 s par http injoignable) ; le démarrage
-dure désormais autant que le plus lent. Un `start()` qui échoue ne touche pas les
+bornes s'additionnaient (20 s par stdio muet, 30 s par http injoignable) ; le démarrage
+dure désormais autant que le plus lent (une clé `timeout` relevée le retarde d'autant
+si le serveur reste muet). Un `start()` qui échoue ne touche pas les
 autres : l'upstream est retiré de la table, comme avant (`AuthorizationRequired` seul y
 reste). Tout ce qui suit le démarrage (consommateurs de secrets volatils, authorizers,
 `publish_surface`, amorçage des catalogues) attend la fin du task group et garde son
@@ -661,7 +662,8 @@ different task ». `StdioUpstream` adopte donc le patron de `HttpUpstream` : `_s
 dans une tâche asyncio propre (`ensure_future`, sans task group hôte — la tâche fille qui
 appelle `start()` ne lui survit pas), ouvre le `Client`, signale `_ready`, attend
 `_stop_event`, referme au même endroit. `start()` attend `_ready` sous la borne du
-handshake (15 s, amorçage du listage compris) ; sur échec, délai ou annulation, il annule
+handshake (clé `timeout` de l'entrée, défaut `_STDIO_HANDSHAKE_TIMEOUT_S` = 20 s,
+amorçage du listage compris) ; sur échec, délai ou annulation, il annule
 le `CancelScope` de la tâche de service (la seule prise sur un handshake bloqué), attend
 sa fin sous bouclier (`_STDIO_STOP_TIMEOUT_S`, 10 s) et relève : aucun subprocess
 orphelin. `stop()` demande la fermeture et attend, bornée, sans toucher un scope.
@@ -701,9 +703,9 @@ Toute autre exception traverse la sonde sans repli (réseau, annulation,
 `AuthorizationRequired` levée par l'`Auth` OAuth) : une panne n'est jamais un verdict
 d'ère.
 
-**Bornes.** La négociation entière reste sous la borne existante (15 s stdio, `timeout`
-http), délai de sonde compris : un serveur muet échoue toujours à la borne (« n'a pas
-répondu à la négociation MCP »). Un `timeout` http configuré sous 10 s rend le repli sur
+**Bornes.** La négociation entière reste sous la borne de l'upstream (clé `timeout`,
+défaut 20 s en stdio, 30 s en http), délai de sonde compris : un serveur muet échoue toujours à la borne (« n'a pas
+répondu à la négociation MCP »). Un `timeout` configuré sous 10 s rend le repli sur
 délai inatteignable : un serveur lent échoue à la borne, comme avant. L'ère est
 recalculée à chaque `start()`, jamais mémorisée — le redémarrage d'`authorize()` refait
 la sonde, avec le jeton. Un upstream qui change d'ère en cours de vie : rien
@@ -906,7 +908,8 @@ comme l'inprocess. `resources/read` par `session.read_resource`, qui pose `Mcp-N
 en `INTERNAL_ERROR`, seul recours `protocol_era: "legacy"`, qui coupe aussi ses skills.
 `skills/*` n'est pas validé par le SDK (méthode hors de son tableau). Le tampon moderne
 (`_meta`, en-têtes d'ère) est posé par le SDK, rien à écrire ici. Chaque requête est
-bornée par le délai de l'upstream (`timeout` http, 15 s stdio) : un upstream muet ne
+bornée par le délai de l'upstream (`timeout` http ; `_STDIO_SKILLS_TIMEOUT_S`,
+15 s, en stdio, que la clé `timeout` ne change pas) : un upstream muet ne
 retient pas `skills/list` du proxy jusqu'au délai de lecture du transport (300 s).
 
 **`HttpUpstream` : une seule garde.** `call_tool` et les trois méthodes de skills passent
@@ -1295,7 +1298,9 @@ son ancien nom. Sous Docker, `docker-compose.yml` monte le volume `miaou-state` 
 ```
 
 `type` absent → `stdio` (défaut). `port` est obligatoire, `host` est optionnel.
-Une entrée `http` exige `url` ; `headers` et `timeout` y sont optionnels.
+Une entrée `http` exige `url` ; `headers` et `timeout` y sont optionnels. `timeout` vaut
+aussi en stdio (nombre fini > 0, défaut 20 s, erreur de config sinon) : il borne le
+démarrage du subprocess et la négociation MCP, pour un serveur lent à démarrer.
 `protocol_era` sur une entrée stdio ou http : `"auto"` (défaut, l'ère est négociée) ou
 `"legacy"` (`initialize` d'emblée, sans sonde) — cf. « Ère des upstreams stdio et http ».
 Toute autre valeur, ou la clé sur une entrée inprocess, est une erreur de config signalée

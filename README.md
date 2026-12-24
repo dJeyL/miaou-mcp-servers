@@ -226,6 +226,7 @@ Le journal est en couleurs sur un terminal seulement, sauf si la variable `NO_CO
 L'ancienne orthographe `_disabled` reste lue si `disabled` est absente ; elle n'est plus celle qu'on écrit — dans ce fichier, un souligné en tête signale ailleurs (`_comment`) une clé ignorée, ce que cet interrupteur n'est justement pas. Le proxy le signale au démarrage, une ligne par bloc concerné, pour que la migration se voie plutôt que de traîner indéfiniment ; une config déjà en `disabled` ne dit rien.
 `env` sur une entrée inprocess → variables d'environnement injectées avant l'import.
 Nom d'une entrée : lettres, chiffres, `-` et `_`, sans `__` ni `_` final (il préfixe les outils, `<nom>__<outil>`, et les URI de skills) ; un autre nom fait refuser le démarrage.
+`timeout` sur une entrée stdio ou http → délai accordé au serveur pour démarrer et négocier, en secondes (défaut 20 en stdio, 30 en http) ; à relever pour un serveur lent à démarrer. Le proxy attend le plus lent de ses serveurs avant de répondre.
 `call_timeout` sur une entrée stdio ou http → borne d'un appel d'outil en secondes (défaut 300) ; au-delà, l'appel est abandonné et rendu en erreur.
 Un secret d'upstream stdio va dans `env` (masqué en entier par `--print-config`), jamais dans `args` (jamais masqués).
 `"type": "http"` + `url` → serveur MCP **distant** en streamable-http (cf. `docs/proxy.md`).

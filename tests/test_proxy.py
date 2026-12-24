@@ -244,12 +244,10 @@ def test_build_upstreams_stdio_missing_command():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_stdio_upstream_start_times_out_on_hanging_handshake(monkeypatch):
+async def test_stdio_upstream_start_times_out_on_hanging_handshake():
     """PRX4 : un subprocess qui ne répond jamais à initialize ne doit pas
     bloquer le démarrage du proxy indéfiniment — timeout avec message clair."""
     import asyncio
-
-    monkeypatch.setattr(mcp_proxy.upstream, "_STDIO_HANDSHAKE_TIMEOUT_S", 0.05)
 
     from contextlib import asynccontextmanager
 
@@ -259,8 +257,8 @@ async def test_stdio_upstream_start_times_out_on_hanging_handshake(monkeypatch):
         yield (None, None)
 
     with patch("mcp.client.stdio.stdio_client", _hanging_stdio_client):
-        upstream = StdioUpstream(command="does-not-matter", args=[])
-        with pytest.raises(RuntimeError, match="handshake"):
+        upstream = StdioUpstream(command="does-not-matter", args=[], timeout=0.05)
+        with pytest.raises(RuntimeError, match=r"handshake\) sous 0\.05 s .*`timeout`"):
             await upstream.start()
 
 
@@ -1867,6 +1865,27 @@ def test_call_timeout_defaults_to_300_seconds_for_stdio_and_http():
 )
 def test_build_upstreams_rejects_an_invalid_call_timeout(entry):
     with pytest.raises(ValueError, match="'call_timeout'"):
+        build_upstreams({"port": 8765, "mcpServers": {"x": entry}})
+
+
+def test_stdio_timeout_is_carried_and_defaults_to_20_seconds():
+    cfg = {
+        "port": 8765,
+        "mcpServers": {"slow": {"command": "uv", "timeout": 60}, "plain": {"command": "uv"}},
+    }
+    upstreams = build_upstreams(cfg)
+    assert upstreams["slow"]._timeout == 60
+    assert upstreams["plain"]._timeout == 20
+    # La borne d'une requête de skills vise un subprocess déjà démarré.
+    assert upstreams["slow"]._skills_timeout() == upstreams["plain"]._skills_timeout()
+
+
+@pytest.mark.parametrize(
+    "value", [0, -3, "60", True, None, float("nan"), float("inf")]
+)
+def test_build_upstreams_rejects_an_invalid_stdio_timeout(value):
+    entry = {"command": "uv", "timeout": value}
+    with pytest.raises(ValueError, match="'timeout'"):
         build_upstreams({"port": 8765, "mcpServers": {"x": entry}})
 
 

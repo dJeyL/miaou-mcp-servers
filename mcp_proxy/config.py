@@ -19,6 +19,7 @@ from .upstream import (
     Upstream,
     _CALL_TIMEOUT_S,
     _HTTP_HANDSHAKE_TIMEOUT_S,
+    _STDIO_HANDSHAKE_TIMEOUT_S,
 )
 
 
@@ -58,9 +59,9 @@ def _check_upstream_name(name: str) -> None:
         )
 
 
-def _call_timeout(name: str, srv: dict[str, Any]) -> float:
-    """Borne d'un appel d'outil vers un upstream stdio ou http, en secondes."""
-    value = srv.get("call_timeout", _CALL_TIMEOUT_S)
+def _seconds(name: str, srv: dict[str, Any], key: str, default: float) -> float:
+    """`srv[key]`, une durée en secondes finie et > 0, ou `default` si absente."""
+    value = srv.get(key, default)
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
@@ -68,10 +69,15 @@ def _call_timeout(name: str, srv: dict[str, Any]) -> float:
         or value <= 0
     ):
         raise ValueError(
-            f"Serveur '{name}' : 'call_timeout' vaut {value!r}, attendu un nombre de "
+            f"Serveur '{name}' : '{key}' vaut {value!r}, attendu un nombre de "
             f"secondes fini et supérieur à 0."
         )
     return value
+
+
+def _call_timeout(name: str, srv: dict[str, Any]) -> float:
+    """Borne d'un appel d'outil vers un upstream stdio ou http, en secondes."""
+    return _seconds(name, srv, "call_timeout", _CALL_TIMEOUT_S)
 
 
 def _config_instructions(name: str, srv: dict[str, Any]) -> str | None:
@@ -235,6 +241,7 @@ def build_upstreams(
                 cwd=srv.get("cwd"),
                 protocol_era=_protocol_era(name, srv),
                 call_timeout=_call_timeout(name, srv),
+                timeout=_seconds(name, srv, "timeout", _STDIO_HANDSHAKE_TIMEOUT_S),
             )
         elif srv_type == "http":
             url = srv.get("url")

@@ -292,13 +292,16 @@
     /*
      * Exemple de serveur externe lancé en subprocess via stdio. Les chemins relatifs des args sont
      * résolus depuis le répertoire de travail du proxy — voir _example_stdio_external pour un
-     * serveur qui vit ailleurs.
+     * serveur qui vit ailleurs. 'timeout' (optionnel, défaut 20 s) borne le démarrage du
+     * subprocess et la négociation MCP : à relever pour un serveur lent à démarrer. Le proxy attend
+     * le plus lent de ses serveurs avant de répondre.
      */
     "_example_stdio": {
       "disabled": true,
       "command": "uv",
       "args": ["run", "servers/mcp_bench.py", "--transport", "stdio"],
-      "env": {}
+      "env": {},
+      "timeout": 20
     },
     /*
      * Serveur stdio vivant dans un AUTRE dépôt : 'uv run --directory /chemin/vers/projet

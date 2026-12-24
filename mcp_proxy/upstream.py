@@ -593,16 +593,18 @@ class _RemoteSkills:
         return list(result.contents)
 
 
-_STDIO_HANDSHAKE_TIMEOUT_S = 15
+# Borne par défaut du démarrage d'un upstream stdio, négociation comprise (clé
+# `timeout` de l'entrée).
+_STDIO_HANDSHAKE_TIMEOUT_S = 20
 
 # Borne par défaut d'un appel d'outil vers un upstream stdio ou http : alignée
 # sur le délai de lecture du client http (300 s), au-delà du plus long des
 # outils du dépôt (`bench__sleep` plafonne à 60 s).
 _CALL_TIMEOUT_S = 300
 
-# Borne d'une requête de skills vers un upstream stdio. Même valeur que celle
-# du handshake, mais pas le même objet : un subprocess déjà démarré qui ne
-# répond pas, et non un subprocess qui ne démarre pas.
+# Borne d'une requête de skills vers un upstream stdio. Distincte de celle du
+# handshake, et la clé `timeout` ne la change pas : un subprocess déjà démarré
+# qui ne répond pas, et non un subprocess lent à démarrer.
 _STDIO_SKILLS_TIMEOUT_S = 15
 
 # Attente de la fermeture d'un subprocess (stdin fermé, puis arbre tué après 2 s
@@ -621,8 +623,10 @@ class StdioUpstream(_RemoteSkills, Upstream):
         cwd: str | None = None,
         protocol_era: str = "auto",
         call_timeout: float = _CALL_TIMEOUT_S,
+        timeout: float = _STDIO_HANDSHAKE_TIMEOUT_S,
     ) -> None:
         self.call_timeout = call_timeout
+        self._timeout = timeout
         self._command = command
         self._args = args
         self._env = env
@@ -701,7 +705,7 @@ class StdioUpstream(_RemoteSkills, Upstream):
         # La référence est gardée (une tâche sans référence peut être ramassée).
         self._task = asyncio.ensure_future(self._serve())
         try:
-            with anyio.move_on_after(_STDIO_HANDSHAKE_TIMEOUT_S):
+            with anyio.move_on_after(self._timeout):
                 await self._ready.wait()
         except BaseException:
             # Démarrage annulé (Ctrl-C pendant le boot) : le subprocess ne doit
@@ -719,7 +723,7 @@ class StdioUpstream(_RemoteSkills, Upstream):
                 raise failure
             raise RuntimeError(
                 f"Subprocess '{self._command}' n'a pas répondu à la négociation "
-                f"MCP (handshake) sous {_STDIO_HANDSHAKE_TIMEOUT_S}s."
+                f"MCP (handshake) sous {self._timeout:g} s (clé `timeout` de l'entrée)."
             )
 
     async def _shutdown(self, cancel: bool = False) -> None:

@@ -193,7 +193,7 @@ def build_app(
 
             # Les distants (stdio, http) partent EN PREMIER et ENSEMBLE : un
             # subprocess qui charge ses dépendances ou un serveur injoignable
-            # coûte jusqu'à sa borne (15 s, 30 s), et ces bornes ne doivent pas
+            # coûte jusqu'à sa borne (20 s, 30 s), et ces bornes ne doivent pas
             # s'additionner. Les inprocess, rapides, se démarrent ensuite dans
             # la tâche du lifespan, pendant que les distants avancent. Chaque
             # `start()` tourne dans une tâche fille : les contextes du SDK d'un
